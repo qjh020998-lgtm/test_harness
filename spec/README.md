@@ -1,54 +1,54 @@
 # TestAgent — Spec 目录
 
-> SDD（规格驱动开发）文档入口。**先写规格 → 评审 → 再实现**；代码在 `src/`（v0）/ `packages/`（v1），不出现在本目录。
-> 创建：2026-11-30。当前状态：**阶段零已完成**（最小 agent 已实现并实测），v0.1 规格待评审；下一步进入阶段一。
+> SDD 文档入口。**先写规格 → 评审 → 再实现**；代码在 src/，规格只在本目录。
+> 2026-11-30 创建；同日 v1 重写：范围收敛为“个人版 Stably”，删除 demo 期实现记录。
+> 当前状态：规格评审中，代码未开始。
 
 ## 文档索引
 
 | 文档 | 作用 | 状态 |
 |---|---|---|
-| [mission.md](mission.md) | 为什么做、为谁做、不做什么、成功判据 | v0.1 待评审 |
-| [techstack.md](techstack.md) | 已定技术决策、v0 实现、v1 目标、待决策项 | v0.1 待评审 |
-| [roadmap.md](roadmap.md) | 阶段拆分、门禁、里程碑依赖、风险 | v0.1 待评审 |
-| [phase0/spike-report.md](phase0/spike-report.md) | 阶段零实测数据、结论、未验证项 | 已通过（有条件） |
+| [mission.md](mission.md) | 为什么做、服务谁、场景边界、成功判据 | v1 待评审 |
+| [techstack.md](techstack.md) | 技术决策、Agent 设计、测试策略、数据布局 | v1 待评审 |
+| [roadmap.md](roadmap.md) | MVR 阶段、门禁、风险、四周计划 | v1 待评审 |
+| [phase1/README.md](phase1/README.md) | 第一阶段 stage 拆分与状态板 | planning |
 
 ## 一句话产品
 
-用 piagent + Playwright 做一个**驻场式 AI QA**：探索你的网站 → 写成确定性 Playwright 测试 → 定时/发版自动回放 → 失败分类并给出可评审的诊断建议。
+**给一个人的网站配一个持续负责的 QA 系统**：变更后 5 分钟内验证 3–5 条关键旅程；Agent 只负责写测试和诊断失败；回放永远是确定性 Playwright。
+
+## 三条不变的原则
+
+1. **Agent 不在热路径**：绿跑 0 模型调用；Agent 只在“没有测试”和“测试失败”时出现。
+2. **不是每次探索都变测试**：契约层（3–5 条关键旅程）与巡检层（软报告）分开。
+3. **先证明后写码**：断言必须先在真实浏览器里验证；补丁必须复跑通过；不自动合并。
 
 ## 目录纪律
 
-- `spec/` 内**只允许 Markdown 规格文档**：不放开代码、脚本、截图、备份、运行产物。
-- 代码在 `src/`（v0）；运行产物在 `runs/`；本地状态在 `.testagent/`；临时备份在项目根 `.backup/`。
-- 每次实现前先改对应规格；实现与规格不一致时，以"先改规格再改代码"的方式收口。
+- spec/ 只放 Markdown 规格：不放开代码、脚本、截图、运行产物。
+- 代码在 src/；学习资料在 learning/；运行产物在 runs/；本地状态在 .testagent/。
+- 每次实现前先改对应规格；实现与规格不一致时，先改规格再改代码。
+- learning/ 是学习资料，不属于规格，不受“只放 Markdown 规格”的约束，但也不放运行产物。
 
-## 执行层约定（phase / stage）
+## 执行层约定
 
-沿用 walian_platform 的 SDD 执行方式，阶段一开始启用：
+阶段一开始启用 phase/stage 三件套：
 
-```
-spec/
-  mission.md / techstack.md / roadmap.md   ← 顶层文档（本目录）
-  phaseN/
-    README.md                ← stage 拆分、状态板、衔接规则
-    stageN-YYYYMMDD/
-      plan.md                ← 本 stage 的实现计划（步骤、顺序、产出）
-      requirement.md         ← 范围、上下文、上游交接、待评审决策
-      validation.md          ← 验收清单 + 人工评审记录 + 交接产出
-```
+    spec/
+      mission.md / techstack.md / roadmap.md
+      phase1/
+        README.md                # stage 拆分、状态板、衔接规则
+        stageN-YYYYMMDD/
+          plan.md                # 实现计划
+          requirement.md         # 范围、上下文、待评审决策
+          validation.md          # 验收清单 + 评审记录 + 交接产出
 
-- stage 状态机：`planning → developing → reviewing → done`；验收不通过进入 `rework`。
-- 每个 stage 必须在上游 `validation.md` 的"交接产出"基础上开工，不擅自扩大范围。
+- stage 状态机：planning → developing → reviewing → done；不通过进入 rework。
+- 每个 stage 必须引用上游 validation.md 的“交接产出”，不擅自扩范围。
 - 一个 stage ≈ 1–2 天工作量，结束时必须留下可运行、可验证的增量。
-
-## 当前进度
-
-- 阶段零（2026-11-30）：通过（有条件）。3 条旅程由 agent 生成 spec 并跑绿，成本 $0.002–0.003/条。
-- 代码：`src/`（单包最小实现）、`demo/`、`tests/`、`scripts/check-tools.ts`。
-- 未验证：真实登录、iframe/popup/上传、动态数据、连续 7 天定时运行。
 
 ## 评审入口
 
-1. 先读 `mission.md`，确认产品边界与成功判据。
-2. 再读 `techstack.md` 的"已定决策 / 待决策项"，确认 v0 边界与后置项。
-3. 最后读 `roadmap.md`，确认阶段门禁与第一刀切在哪里。
+1. 先读 mission.md，确认场景边界与 MVR 成功判据。
+2. 再读 techstack.md，确认 Agent 边界、测试策略与待决策项。
+3. 最后读 roadmap.md 与 phase1/README.md，确认第一刀切在哪里。
