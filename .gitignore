@@ -4,3 +4,4 @@ test-results/
 runs/
 .testagent/
 *.log
+coverage/

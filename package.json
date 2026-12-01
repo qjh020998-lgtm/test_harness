@@ -1,0 +1,22 @@
+{
+  "name": "testagent-harness",
+  "version": "0.0.0",
+  "private": true,
+  "description": "PR 探索测试 Harness：工具协议、注册表、执行入口与错误模型",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@vitest/coverage-v8": "5.1.2",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}
