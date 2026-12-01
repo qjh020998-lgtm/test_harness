@@ -35,6 +35,32 @@ evals/                        固定 PR 样本、人工参考答案、对照评�
 
 `domain` 独立于 SDK。工具调用适配器接口；Pi 适配器把工具注册表暴露为 custom tools。CLI 组合各模块，报告只读运行产物。Harness 自测与目标项目的回归用例各有独立入口。
 
+## SDD 目录约定
+
+所有 SDD 规格集中在 `spec/`，其中只放 Markdown 规格文档。实现代码、测试脚本、截图、运行证据和备份放在 `spec/` 外。
+
+```text
+spec/
+  README.md
+  mission.md
+  techstack.md
+  roadmap.md
+  phaseN/
+    README.md
+    stageN-YYYYMMDD/
+      requirement.md
+      plan.md
+      validation.md
+```
+
+- **Phase** 是路线图中的交付阶段，在 [`roadmap.md`](roadmap.md) 声明目标、依赖和阶段验收。按路线图编号命名 `spec/phaseN/`，从 `phase1` 起。启动该 phase 的规格工作时创建目录及 `README.md`，并在路线图链接该索引。索引回链对应阶段，维护 stage 拆分、顺序、依赖、状态和验收交接。尚未启动的 phase 留在路线图。
+- **Stage** 是 phase 内的最小开发单元，先在该 phase 的 `README.md` 声明，从 `stage1` 起在本 phase 内编号。未开始编写其规格时在索引标记「待建」。进入规格编写时，在所属 phase 下建立 `stageN-YYYYMMDD/`，日期为实际建目录日，采用八位年月日，并从 phase 索引链接三件套。stage 新增、合并或顺延时同步更新索引和相关引用。
+- **`requirement.md`** 记录所属 phase、范围、上下文和待评审决策。首个 stage 写明起始基线。后续 stage 在开工前链接所依赖的已验收 stage 的 `validation.md`「交接产出」，列出承接的契约和遗留事项。上游尚未验收时，可以先写预期依赖，开工前按实际交接更新。
+- **`plan.md`** 记录实现步骤、顺序、涉及文件和预期产物，并链接本 stage 的需求与验收。stage 规格经评审后进入实现。
+- **`validation.md`** 在建目录时先写验收清单，验收时记录运行方式、预期与实测、人工评审和遗留问题。通过后填写「交接产出」，并在 phase 索引更新状态与交接链接。
+
+[首期工具层](phase1/README.md)展示了已经建立的 stage 和待建 stage 的索引写法。
+
 ## 从差异和知识到用例
 
 1. **固定输入**。记录 PR 标识、base/head SHA、合并基点、预览版本、知识版本及配置摘要。以合并基点到 head 的差异构造 `ChangeSet`，处理新增、修改、删除、重命名。预览版本无法确认时在报告中标注；已知版本不匹配时暂停该环境的验证。
