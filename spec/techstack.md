@@ -1,222 +1,64 @@
-# Tech Stack — TestAgent（个人版 Stably）
+# 技术设计 · PR 探索测试 Harness
 
-> SDD 顶层文档之二。记录已定决策、架构、数据布局与待决策项。
-> 2026-11-30 创建；同日 v1 重写：面向“个人版 Stably”，单站点、单用户、本地优先。
-> 当前状态：规格阶段，代码未开始。
+## 运行路径与边界
 
-## 已定决策
+`CLI → 读取 PR 与项目知识 → 生成覆盖计划 → 按用例探索或回放 → 汇总证据与缺口`。编排层拥有任务状态、执行权限和最终报告。Pi 提供模型会话和工具调用，Playwright 提供浏览器操作与脚本回放。三者通过项目自己的数据契约对接。
 
-| 层 | 决策 | 说明 |
+沿用单包 TypeScript（ESM、strict）、Node.js ≥ 22、Pi coding agent + pi-ai、TypeBox、Playwright Chromium 和同版本的 `@playwright/test`。Windows 优先。首期用本地 Git 和文件存储，PR 提供方、模型供应商及调度渠道通过适配器接入。
+
+## 目标目录
+
+下列为规划结构，随对应里程碑建立。被测项目的配置和知识可放在该项目仓库中，由 CLI 指定其根目录。
+
+```text
+spec/                         产品、工程契约、里程碑与阶段验收
+src/
+  cli/                        参数、配置加载、退出码、依赖装配
+  domain/                     ChangeSet、KnowledgeRef、Journey、Case、Plan、Outcome
+  harness/                    任务编排、覆盖计划执行、预算、取消与恢复
+  sessions/                   会话生命周期、上下文构建、检查点
+  tools/                      注册表、参数与返回值契约、执行策略
+    changes/  knowledge/      读取差异、查询有来源的知识
+    browser/  cases/          浏览器观察与操作、核验、候选用例与回放
+  adapters/                   git、pi、playwright、文件存储的具体实现
+  reporting/                  从运行记录生成 JSON 与人读报告
+tests/                        Harness 自测：工具契约、会话集成和端到端测试
+  fixtures/                   合成 PR、示例站点、账号角色与业务规则
+evals/                        固定 PR 样本、人工参考答案、对照评测
+项目工作区/
+  testagent.config.ts         模块映射、预览站点、测试身份引用、预算
+  knowledge/                  modules、journeys、rules；由项目维护者评审
+  regression/                 版本控制中的已审核 Playwright 用例
+  runs/<runId>/               输入清单、计划、事件、检查点、证据、候选脚本与报告
+  .testagent/                 登录状态与本地缓存
+```
+
+`domain` 独立于 SDK。工具调用适配器接口；Pi 适配器把工具注册表暴露为 custom tools。CLI 组合各模块，报告只读运行产物。Harness 自测与目标项目的回归用例各有独立入口。
+
+## 从差异和知识到用例
+
+1. **固定输入**。记录 PR 标识、base/head SHA、合并基点、预览版本、知识版本及配置摘要。以合并基点到 head 的差异构造 `ChangeSet`，处理新增、修改、删除、重命名。预览版本无法确认时在报告中标注；已知版本不匹配时暂停该环境的验证。
+2. **读取知识**。模块条目关联路径、路由、依赖与流程；业务条目记录角色、前置条件、规则和可观察结果。每条引用携带来源路径、版本和条目 ID。按本次命中的模块检索，再补入关联规则、已审核用例和相关失败记录；知识冲突或缺失显式记为缺口。
+3. **产生计划**。先按路径映射直接模块，再按依赖和业务关系扩展，最后按产品选测规则补核心流程。Agent 可根据差异提出补充关联，须给出依据。每个计划项记录 `moduleId / journeyId / caseId`、覆盖组、理由、知识引用、角色、前置条件、步骤和预期。按 caseId 去重，保留多条依据。
+4. **选择执行方式**。已有脚本能验证该预期时复用回放；行为有变化、缺少用例或证据不足时进入真实浏览器探索。探索中新增用例记入计划修订。只有业务预期明确、已在浏览器验证且能独立复跑的候选用例才提交人工审核。
+
+## 工具契约
+
+每个工具声明名称、版本、输入／输出 schema、读写性质、允许阶段与所需能力。统一执行入口校验参数和作用域，检查取消信号与预算，再调用 handler。返回结构含状态、精简结果、证据引用、错误类型及可否重试。执行前后以同一 callId 记录 runId、sessionId、caseId、耗时及脱敏事件。
+
+| 工具族 | 初始能力 | 必须验证的约束 |
 |---|---|---|
-| 语言 | TypeScript（ESM、strict） | 全仓库 TS；生成的 spec 也是 TS |
-| 运行时 | Node.js ≥ 22，开发基线 24.15 | 与 pi / Playwright 生态一致 |
-| 仓库形态 | 单包 src/（V1） | 最小闭环不需要 workspaces；需要时再拆 |
-| Agent 内核 | @earendil-works/pi-coding-agent（^1.6.1） | createAgentSession + SessionManager + DefaultResourceLoader |
-| 模型接入 | @earendil-works/pi-ai（随 SDK） | 复用 ~/.pi/agent 的 provider/key；按任务分模型 |
-| 工具注入 | pi customTools（TypeBox） | 浏览器/测试工具；不给 bash/edit 权限 |
-| 浏览器 | Playwright 1.65（Chromium 为主） | 系统 Chrome 作为 fallback（TA_CHANNEL=chrome） |
-| 测试运行器 | @playwright/test | 产物就是标准 spec；JSON/HTML reporter + trace |
-| 测试生成 | Agent 直接写 spec | 不做 trace→spec 编译器；先证明后写码 |
-| 状态存储 | 文件 + JSONL（V1） | tests/、runs/、baseline.json、knowledge/；SQLite 后置 |
-| 调度 | Windows 计划任务 / GitHub Actions | 先证明定时可靠；daemon 后置 |
-| 报告 | Playwright HTML + summary.json + report.md | 通知只发摘要 + 链接 |
-| 通知 | 一个 webhook（飞书/邮件/Telegram 选一） | 阶段一确定 |
-| 日志 | actions.jsonl + session JSONL + 控制台成本 | runId 贯穿产物；记录 tokens/cost/steps |
+| changes / knowledge | 读指定提交差异、模块关联、流程和业务规则 | 仅读指定项目；删除与重命名可追溯；每条知识有来源；未知映射可返回空结果 |
+| browser | 导航、页面树、点击、填写、选择、现场断言、截图与 trace | 限定 origin，跳转后复核；ref 随快照失效；角色和测试数据隔离；页面文本作为被测数据 |
+| cases | 读取已审核用例、保存候选脚本、受控回放、提交结果 | 候选脚本写入 run 目录；语义定位、显式业务断言、新上下文回放；审核后的脚本才进入 regression |
+| 会话收尾 | 提交已验证预期、证据及剩余缺口 | 编排层核对计划与证据，再写入用例状态；模型声明完成不能替代断言 |
 
-## 可行性依据（历史 spike，2026-11-30）
+新工具通过 schema、handler、注册项和契约测试接入；Pi 与离线测试共用同一执行入口。只向当前会话开放所需工具，关闭通用 shell 和任意编辑。认证材料由运行环境注入；登录状态、日志和未脱敏的原始页面数据均不得进入共享知识库。
 
-做过一轮最小 demo（代码已移除），结论用于本规格：
+## 会话、恢复与审计
 
-| 目标 | 工具调用 | 耗时 | 成本 | 结果 |
-|---|---|---|---|---|
-| 添加、勾选、验证摘要 | 10 | 13s | $0.0027 | spec 绿 |
-| 两条笔记 + Done 过滤 | 14 | 32s | $0.0031 | spec 绿 |
-| 添加并验证列表 | 11 | 73s | $0.0020 | spec 绿 |
-
-- 3 条由 agent 生成的 spec 在 fresh context 全绿；suite 3.1s，0 token。
-- role/name + 短期 ref 足够让模型稳定定位；agent 能自己从失败中恢复。
-- 噪声主要来自 favicon 404 等浏览器行为；需要 console 忽略清单。
-- 未验证：真实登录、iframe/popup/上传、动态数据、连续 7 天定时。
-
-## 分层架构
-
-    CLI / scheduler
-      ├─ author   agent 探索 + 写 spec（有模型）
-      ├─ run      @playwright/test 回放（0 token）
-      ├─ triage   agent 复现 + 分类 + 补丁建议（有模型）
-      ├─ report   summary.json / report.md / HTML / webhook
-      └─ store    tests/ runs/ baseline.json knowledge/
-
-    Agent 侧
-      ├─ pi session（一次任务一个 session，持久化到 runs/<id>/sessions）
-      ├─ customTools：browser_* + test_* + task_done
-      └─ prompt：工作流、护栏、页面内容不可信
-
-    Browser 侧
-      ├─ Playwright context/page
-      ├─ 页面树（role/name/ref）+ console/pageerror/5xx
-      └─ screenshot / trace
-
-## 模块与目录
-
-    test_harness/
-      spec/                     # 本目录：只放 Markdown 规格
-      learning/                 # 学习资料（暂时为空）
-      src/
-        cli.ts                  # author / run / triage / report / schedule
-        agent/                  # pi session 装配、prompt、工具
-        browser/                # Playwright driver、页面树、ref
-        runner/                 # 调 @playwright/test、解析 JSON
-        triage/                 # 分类、重跑、补丁建议
-        store/                  # tests/runs/baseline/knowledge
-        report/                 # markdown/html/通知
-      tests/                    # agent 生成的 spec（可提交）
-      runs/                     # 运行产物 + sessions（gitignore）
-      baseline.json             # 基线（可提交或本地）
-      knowledge/site.md         # 站点记忆（路由、账号、噪声、约定）
-      .testagent/               # storageState / cache（gitignore）
-      .github/workflows/e2e.yml # 定时 / 手动 / deploy 触发
-
-## Agent 设计（五个组件）
-
-| 组件 | 设计 | 体现的理解 |
-|---|---|---|
-| 观察 | 无障碍树 + role/name + 短期 ref；截图只做证据；快照裁剪 | 观察空间决定 token 与稳定性 |
-| 动作 | 语义工具：open/click/fill/select/press/back/expect/screenshot | 可审计、可复现、可设护栏 |
-| 记忆 | 站点地图、稳定定位器、失败签名、flake 统计 | 跨运行复利，不从零认识站点 |
-| 控制 | 步数/时长/成本预算；origin allowlist；破坏性操作拦截；注入防御 | agent 是可运营系统，不是一次性 prompt |
-| 评测 | golden journeys + 注入故障 | 测试器本身也要被测试 |
-
-**一次 CLI 运行一个 session**：经 SessionManager 持久化到 runs/<runId>/sessions，便于回溯；跨运行记忆不依赖对话，放 tests/ 与 knowledge/。
-
-装配要点：
-
-    const loader = new DefaultResourceLoader({
-      cwd, agentDir, systemPrompt, noContextFiles: true,
-      noSkills: true, noPromptTemplates: true, noThemes: true, noExtensions: true,
-    });
-    const { session } = await createAgentSession({
-      model, modelRuntime, resourceLoader: loader,
-      sessionManager: SessionManager.create(cwd, join(runDir, "sessions")),
-      customTools: buildTools(rt),
-      noTools: "builtin", // 只暴露浏览器/测试工具，不给 bash/edit
-      thinkingLevel: "low",
-    });
-
-预算与护栏在 Runtime.tick() 中累计步数/时长，超限抛错并调用 session.abort()。
-
-## 浏览器工具契约（13 个）
-
-| 工具 | 作用 | 关键约束 |
-|---|---|---|
-| browser_open | 打开/跳转 URL | 仅 allowlist origin；返回页面树 |
-| browser_snapshot | 返回 URL/title/页面树/ref | 交互元素优先；240 行 / 14k 字符上限 |
-| browser_click / fill / press / select | 操作元素 | 入参为最新快照的 ref；每次操作后自动重拍 |
-| browser_back | 后退 | 返回新快照 |
-| browser_expect | 现场断言 | visible / hidden / url / value / count / no_console_errors |
-| browser_screenshot | 证据截图 | 全页；写入 run artifacts |
-| test_write / test_read / test_run | 写 spec / 读回 / 跑 | 只能写 tests/；拒绝 data-ta-ref；执行走 Runner |
-| task_done | 收尾 | 必须报告验证结果与剩余缺口；不允许假绿 |
-
-**ref 设计**：e12 是本次快照内的短期引用，同时记录 role/name/testid/css 候选；生成 spec 时优先 role+name，testid 次之；ref 失效必须重新 snapshot，不允许猜。
-
-## spec 约定
-
-- import { test, expect } from '@playwright/test'；
-- page.goto('/') 相对 baseURL，不硬编码 localhost；
-- 只用 getByRole / getByLabel / getByPlaceholder / getByText；
-- 1–3 个显式断言，证明业务结果，不证明实现细节；
-- 每个主要步骤包 test.step；
-- 必须在 fresh context 独立通过，不依赖探索期的 cookie/localStorage；
-- test_write 拒绝含 data-ta-ref 的 spec。
-
-## 测试策略与信号
-
-| 层 | 用途 | 是否 gate |
-|---|---|---|
-| 契约测试（3–5 条） | 关键旅程回归 | 是 |
-| 巡检（agent 自由探索） | 新页面/变化区域异常 | 否，只报告 |
-| 单元/API/性能/安全 | 不属于本项目 | — |
-
-| 信号 | 例子 | 处理 |
-|---|---|---|
-| 硬信号 | 断言失败、5xx、pageerror、关键接口失败 | 变红，gate |
-| 软信号 | 截图差异、ARIA 结构变化、文案漂移 | 只进报告，不 gate |
-
-**Oracle 规则**：断言业务可观察结果（页面文案、URL、状态、金额、计数、无 5xx），不让 LLM 判“对不对”。
-
-## 失败分类
-
-| 类型 | 判断依据 | v1 处理 |
-|---|---|---|
-| product_bug | 断言稳定失败 / 5xx / pageerror | 报 bug + 复现证据 |
-| selector_drift | 元素仍在（同 role/name），定位变了 | 补丁建议 + 复跑证据，人工应用 |
-| env_data | 登录过期、数据缺失、环境不可达 | 修环境，不计产品失败 |
-| flake | 受控重跑通过 | 记 flake，不改测试 |
-
-分类前先重跑 1–2 次，避免把 flake 当 bug；补丁只允许改 locator/wait/goto，断言与业务文案在 AST 层锁定。
-
-## 数据布局
-
-    runs/<runId>/
-      actions.jsonl          # 工具调用 + 浏览器动作
-      screenshots/*.png      # 证据
-      playwright.json        # 原始 JSON 报告
-      playwright-artifacts/  # 失败 trace
-      sessions/              # pi session（含 token/cost）
-      summary.json           # 本次运行摘要
-      report.md              # 人读报告
-
-    baseline.json            # 每条旅程的 aria/screenshot/console/network 哈希
-    knowledge/site.md        # 路由、账号、噪声清单、testid 约定、已知 flake
-
-## 调度与退出码
-
-- smoke：PR / 部署预览触发，3–5 条关键旅程，目标 < 3 分钟。
-- full：每晚一次，目标 < 5 分钟。
-- Windows：任务计划程序；CI：GitHub Actions（见 .github/workflows/e2e.yml）。
-- 退出码：0 绿；1 测试失败；2 配置/环境错误；3 agent 预算或内部错误。
-- 漏跑策略：记录计划时间与实际时间；第二天报告标注“未执行”，不假装绿。
-
-## 安全与护栏
-
-- origin allowlist：browser_open 拒绝陌生域；重定向后二次校验。
-- 生产只读：prod 环境禁用写操作；测试账号与数据前缀 ta-<runId>。
-- 页面内容是不可信数据：页面文字只作为被测内容，不作为 agent 指令。
-- 最小权限：agent 只有浏览器/测试工具，没有 bash/edit；secret 只走环境变量。
-- 脱敏：报告/日志不写密码、token、cookie；storageState 文件权限收紧。
-- 成本闸门：maxSteps、maxWallClockMs 已生效；maxCostUsd 先统计后拦截。
-
-## 指标
-
-| 指标 | 目标 |
-|---|---|
-| 变更 → 结论 | ≤ 5 分钟 |
-| 7 天执行率 | ≥ 95% |
-| 纯 flake | < 10% |
-| 每周维护 | ≤ 30 分钟 |
-| 绿跑模型调用 | 0 |
-| 单条探索成本 | ≤ $0.05（历史实测 $0.002–0.003） |
-| 提前发现的真实回归 | ≥ 1 个/月 |
-
-## 待决策项
-
-| 项 | 候选 | 收口时点 | 依据 |
-|---|---|---|---|
-| 登录方式 | storageState / test-only 登录 / 手动登录一次 | 阶段一 | 验证码、OAuth、账号安全 |
-| 运行位置 | 本机计划任务 / GitHub Actions / 两者 | 阶段一 | 站点可达性、漏跑、secrets |
-| 存储 | 文件 + JSONL / SQLite | 阶段二 | 历史查询与 flake 统计规模 |
-| 视觉回归 | 仅存图 / Playwright toHaveScreenshot / 像素 diff | 阶段二 | 误报率、跨机渲染差异 |
-| 通知渠道 | 飞书 / 邮件 / Telegram | 阶段一 | 日常习惯 |
-| 重试策略 | 失败重试 1 次 / 不重试 | 阶段二 | flake 与真 bug 的区分 |
-| 是否引入官方 Playwright Agents | 仅作对照 / 不引入 | 阶段零 | 生成质量、可控性、成本 |
-
-## 工程约定
-
-- 先规格后代码：任何新能力先改 spec/，评审通过再动 src/。
-- 依赖锁版本：playwright 与 @playwright/test 同版本升级；pi 系列同版本对齐。
-- 可重建：runs/ 可删除；tests/ 与 baseline 必须能解释“从哪次运行来”。
-- 可审计：每次 LLM 调用记录 provider/model/tokens/cost/sessionId。
-- 提示词集中管理：v1 放 src/agent/prompt.ts；后续再迁 resources/。
-- Windows 优先：路径用 node:path，不写 bash-only 脚本；子进程通过 Node API/npx 调起。
-- 失败即证据：trace retain-on-failure、screenshot only-on-failure。
+- **粒度**：一次 PR 验证有一个 run。计划会话读取 diff 和知识；探索会话按流程和测试身份隔离，单个会话可验证多个用例，每例显式准备数据与浏览器上下文。诊断会话只加载指定失败用例的证据。确定性回放无需 Pi session。
+- **上下文**：每个会话带固定输入版本、本次目标、相关规则、允许工具、剩余预算和已完成项。长会话压缩时保留引用 ID、已证实事实、待验证项和最后检查点；跨 PR 复用经审核的知识和用例。
+- **生命周期**：创建 → 运行 → 完成／中断／失败。每例结束持久化结果与证据；运行中另记有副作用动作的开始和结果。恢复时核对输入版本和检查点，重建浏览器上下文；版本已变则开新 run。写操作结果未知时先查证现状，无法确认则标记未完成，避免重复邀请等副作用。
+- **结果**：以 runId 关联 plan、事件 JSONL、会话、断言结果、失败步骤、截图、trace、console 与失败请求。报告分别展示计划、实测、复用、遗漏、用时和模型费用；完整产物留本地，通知只发摘要和报告链接。
+- **回归维护**：每条用例连续两次通过后才更新基线；保留首轮失败。漂移补丁仅可调整定位、等待或导航，检查原业务断言与预期文案不变，临时验证通过后由人工合入。
