@@ -367,6 +367,58 @@ describe('createToolExecutor', () => {
     })
   })
 
+  it('returns a structured error reported by the handler without validating output', async () => {
+    const tool = defineTool<{ path: string }, { path: string }>({
+      name: 'sample.rejecting',
+      version: '1.0.0',
+      kind: 'read',
+      phases: ['explore'],
+      capabilities: ['read:project'],
+      inputSchema: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+      },
+      outputSchema: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+      },
+      handler: async () => ({
+        error: {
+          code: 'INVALID_PARAMS',
+          message: 'path is outside the project',
+          retryable: false,
+          details: { reason: 'outside-project' },
+        },
+      }),
+    })
+    const registry = createToolRegistry()
+    registry.register(tool)
+    const log = createEventLog()
+    const executor = createToolExecutor({ registry, emit: log.emit })
+
+    const result = await executor.execute({
+      tool: 'sample.rejecting',
+      input: { path: '../a.ts' },
+      context,
+    })
+
+    expect(result).toMatchObject({
+      status: 'error',
+      error: {
+        code: 'INVALID_PARAMS',
+        message: 'path is outside the project',
+        retryable: false,
+        details: { reason: 'outside-project' },
+      },
+    })
+    expect(log.pairing()).toMatchObject({
+      unpaired: [],
+      pairs: [{ finished: { status: 'error', errorCode: 'INVALID_PARAMS' } }],
+    })
+  })
+
   it('wraps a throwing handler as a retryable failure', async () => {
     const { registry } = noteTool({
       handler: async () => {
