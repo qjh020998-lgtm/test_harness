@@ -1,0 +1,81 @@
+import type { Schema } from './schema.js'
+import type { RunContext } from './context.js'
+
+/** 工具可运行的会话阶段：制定计划、探索执行、失败诊断。 */
+export const TOOL_PHASES = ['plan', 'explore', 'diagnose'] as const
+
+export type ToolPhase = (typeof TOOL_PHASES)[number]
+
+/** 工具运行所需的能力，由编排层在会话上下文里授予。 */
+export const TOOL_CAPABILITIES = ['read:project', 'write:project', 'browser'] as const
+
+export type ToolCapability = (typeof TOOL_CAPABILITIES)[number]
+
+/** 读写性质：只读工具不产生副作用。 */
+export type ToolKind = 'read' | 'write'
+
+export const TOOL_ERROR_CODES = [
+  'UNKNOWN_TOOL',
+  'TOOL_ALREADY_REGISTERED',
+  'INVALID_PARAMS',
+  'PHASE_NOT_ALLOWED',
+  'MISSING_CAPABILITY',
+  'CANCELLED',
+  'HANDLER_FAILED',
+  'OUTPUT_INVALID',
+] as const
+
+export type ToolErrorCode = (typeof TOOL_ERROR_CODES)[number]
+
+/** 结构化错误：调用方只看 code 与 retryable，details 用于人读与日志。 */
+export interface ToolError {
+  readonly code: ToolErrorCode
+  readonly message: string
+  readonly retryable: boolean
+  readonly details?: Readonly<Record<string, unknown>>
+}
+
+/** 工具产物引用，Stage 1 只登记引用，不负责存储。 */
+export interface EvidenceRef {
+  readonly kind: 'file' | 'screenshot' | 'trace' | 'log'
+  readonly ref: string
+}
+
+export interface ToolHandlerArgs<Input> {
+  readonly input: Input
+  readonly context: RunContext
+  readonly signal: AbortSignal | undefined
+}
+
+export interface ToolHandlerResult<Output> {
+  readonly output: Output
+  readonly evidence?: readonly EvidenceRef[]
+}
+
+export type ToolHandler<Input, Output> = (
+  args: ToolHandlerArgs<Input>,
+) => Promise<ToolHandlerResult<Output>>
+
+/**
+ * 工具定义。输入／输出 schema 是运行时契约，泛型参数只服务于 handler 的类型提示；
+ * 执行入口先按 `inputSchema` 校验，再把校验过的值交给 handler。
+ */
+export interface ToolDefinition<Input = unknown, Output = unknown> {
+  readonly name: string
+  readonly version: string
+  readonly description?: string
+  readonly kind: ToolKind
+  readonly phases: readonly ToolPhase[]
+  readonly capabilities: readonly ToolCapability[]
+  readonly inputSchema: Schema
+  readonly outputSchema: Schema
+  readonly handler: ToolHandler<Input, Output>
+}
+
+/**
+ * 声明一个工具并把泛型擦除为注册表／执行入口使用的统一视图。
+ * handler 的类型收窄由 schema 校验保证，因此这里的断言只影响类型，不改变运行时。
+ */
+export function defineTool<Input, Output>(spec: ToolDefinition<Input, Output>): ToolDefinition {
+  return spec as ToolDefinition
+}
