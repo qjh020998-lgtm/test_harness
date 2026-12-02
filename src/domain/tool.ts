@@ -47,10 +47,17 @@ export interface ToolHandlerArgs<Input> {
   readonly signal: AbortSignal | undefined
 }
 
-export interface ToolHandlerResult<Output> {
-  readonly output: Output
-  readonly evidence?: readonly EvidenceRef[]
+export interface ToolHandlerFailure {
+  readonly error: ToolError
 }
+
+/**
+ * handler 要么产出结果，要么返回结构化错误（例如读取范围被拒绝）。
+ * 返回错误时执行入口不做输出 schema 校验，直接把错误交给调用方。
+ */
+export type ToolHandlerResult<Output> =
+  | { readonly output: Output; readonly evidence?: readonly EvidenceRef[] }
+  | ToolHandlerFailure
 
 export type ToolHandler<Input, Output> = (
   args: ToolHandlerArgs<Input>,

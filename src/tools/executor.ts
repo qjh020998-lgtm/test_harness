@@ -161,7 +161,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         })
       }
 
-      let handled: ToolHandlerResult<unknown> | Cancelled
+      let handled: ToolHandlerResult<unknown> | Cancelled | undefined
       try {
         handled = await raceWithAbort(
           tool.handler({ input: request.input, context: request.context, signal: request.signal }),
@@ -184,7 +184,11 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         return fail(cancelledError())
       }
 
-      const output = handled?.output
+      if (handled && 'error' in handled) {
+        return fail(handled.error)
+      }
+
+      const output = handled && 'output' in handled ? handled.output : undefined
       const outputIssues = validate(tool.outputSchema, output)
       if (outputIssues.length > 0) {
         return fail({
