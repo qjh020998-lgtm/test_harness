@@ -7,7 +7,7 @@
 开工前依据 [Stage 1 交接产出](../stage1-20261202/validation.md#交接产出)。Stage 1 尚未验收，先按预期依赖编写，开工前按实际交接更新：
 
 - `RunManifest` / `SessionRecord` / `Checkpoint` 类型（预期在 `src/domain/run.ts`）。
-- run store 的 `openRun`、`appendEvent`、`readEvents`、`paths`（预期在 `src/harness/run-store.ts`）。
+- run store 的 `openRun`、`appendEvent`、`readEvents`、`readManifest`、`paths`（预期在 `src/harness/run-store.ts`）。
 - 已有工具名与阶段／能力声明：`changes.*` 与 `knowledge.*` 全阶段只读，`cases.read-reviewed` 全阶段只读，`cases.save-candidate` 与 `cases.replay` 限 `explore` / `diagnose`，`browser.*` 限 `explore` / `diagnose` 且需 `browser` 能力。
 - 统一执行入口 `createToolExecutor` 已负责参数、阶段、能力、取消校验与 `callId` 事件，本 Stage 不复制这些规则。
 
@@ -31,25 +31,29 @@
 
 ## 实现约束
 
-- 计划新增模块 3 个：`src/sessions/context.ts`、`src/sessions/budget.ts`、`src/adapters/pi/port.ts`。
-- 若 D1 选 CLI 子进程，绑定代码可能另起 `src/adapters/pi/cli-port.ts`，模块数变为 4；这是本 Stage 唯一允许的超出，理由是把进程管理与端口契约混在一个文件会迫使测试启动子进程。超出需 owner 在 D1 拍板时一并确认。
-- 不新增运行时依赖，除非 D1、D2 已批准；批准后也只允许 1 个直接依赖，`package.json` 与 lock 文件同一次提交。
+- 计划新增模块 3 个：`src/sessions/context.ts`、`src/sessions/budget.ts`、`src/sessions/port.ts`。
+- 模型回合契约（`ModelTurnPort`、`ModelTurn`、`ToolCallRequestFromModel`）与**会话循环**放在 `src/sessions/port.ts`，纳入覆盖率 `include`；`src/adapters/pi/` 下只留真实绑定（例如 `client.ts`），不计入覆盖率。理由：端口契约与会话循环是受管逻辑，需要被测试与覆盖率约束；适配器只是请求／响应映射。
+- D1 已定为 SDK 库内（见决策项结论），不需要 CLI 子进程，也不会因绑定代码出现第 4 个模块。
+- 不新增运行时依赖，除非 D1、D2 已批准；批准后也只允许 1 个直接依赖（`@earendil-works/pi-coding-agent`），`package.json` 与 lock 文件同一次提交，引入时机为步骤 4。
 - 会话循环是显式的 `while` + 纯函数状态推进，不引入状态机库、事件总线或插件系统；工具可见性直接复用 `registry.list()` 与 `ToolDefinition` 的 `phases` / `capabilities`。
 - 模型端口是注入的接口，测试用替身实现；真实绑定只实现该接口，不改变上下文、预算与执行入口。
 
 ## 验收演示
 
-在 `tests/pi-session.test.ts` 中用假模型端口跑三段：`plan` 阶段模型要求 `browser.click`（工具不可见，调用未发生）→ `explore` 阶段一次合法调用与一次 `INVALID_PARAMS`（错误原样回灌）→ 第二次回合前预算耗尽／外部取消，会话分别返回 `budget-exhausted` 与 `cancelled`，未执行项列入结果。
+在 `tests/pi-session.test.ts` 中用假模型端口跑三段：`plan` 阶段模型要求 `browser.click`（工具不可见，调用未发生）→ `explore` 阶段一次合法调用与一次 `INVALID_PARAMS`（错误原样回灌）→ 第二次回合前预算耗尽／外部取消，会话分别返回 `budget-exhausted` 与 `cancelled`，未执行项列入结果。真实模型绑定（步骤 4）只做端口契约与人工复跑，不写成自动用例。
 
 ## 待评审决策项
 
-| ID | 决策 | 选项与最小代价 | 推荐 | 理由 |
-|---|---|---|---|---|
-| D1 | Pi 接入方式：SDK 库内还是 CLI 子进程 | SDK 库内：把现有 `defineTool` 的 schema 与 handler 声明为 Pi custom tool，同进程调用 executor；代价为 1 个运行时依赖与 schema 适配。CLI 子进程：`spawn` Pi CLI，自行实现工具调用桥接（stdin/stdout 或 MCP）与进程／超时管理；代价为桥接协议与生命周期代码，零库耦合 | SDK 库内 | 工具定义已含 JSON Schema 与 handler，同进程即可让模型调用落在同一个 executor，桥接代码与故障面最小。 |
-| D2 | 模型选择、费用与凭据注入 | 凭据写配置（简单，易泄漏）／只从环境变量读取（少一个配置项，审计友好）；预算按 token（依赖 provider 计费字段）／按工具调用次数与模型回合（不依赖计费字段） | 凭据只读环境变量，run 产物只记模型 id 与变量名；硬预算按工具调用次数与模型回合，token 与费用可得时记录、缺失记 `null` | 硬门槛不依赖 provider 计费字段，凭据不进 run 产物即可满足审计要求。 |
-| D3 | 阶段权限在 Pi 侧的表达 | 可见但由 executor 拒绝 `PHASE_NOT_ALLOWED`（实现最省，但模型会反复试）／只注册允许的工具（模型看不到，executor 仍兜底） | 只注册允许的工具，executor 的阶段与能力校验保留为第二道防线 | 模型看不到工具就不会尝试，减少无效回合；兜底校验防止绕过。 |
+| ID | 决策 | 选项与最小代价 | 推荐 | 结论（2026-12-02 owner 批准） | 理由 |
+|---|---|---|---|---|---|
+| D1 | Pi 接入方式：SDK 库内还是 CLI 子进程 | SDK 库内：把现有 `defineTool` 的 schema 与 handler 声明为 Pi custom tool，同进程调用 executor；代价为 1 个运行时依赖与 schema 适配。CLI 子进程：`spawn` Pi CLI，自行实现工具调用桥接（stdin/stdout 或 MCP）与进程／超时管理；代价为桥接协议与生命周期代码，零库耦合 | SDK 库内 | **SDK 库内**。依赖名为 `@earendil-works/pi-coding-agent`（本机已装的全局版本 1.7.0 为参考，ESM + 类型齐全），作为唯一直接运行时依赖；引入时机为 Stage 2 步骤 4，与 `package.json`、`package-lock.json` 同一提交。本阶段规格写作期内不安装、不改 lock。真实绑定文件为 `src/adapters/pi/client.ts`，仅做请求／响应映射，不包含会话循环。 | 工具定义已含 JSON Schema 与 handler，同进程即可让模型调用落在同一个 executor，桥接代码与故障面最小。 |
+| D2 | 模型选择、费用与凭据注入 | 凭据写配置（简单，易泄漏）／只从环境变量读取（少一个配置项，审计友好）；预算按 token（依赖 provider 计费字段）／按工具调用次数与模型回合（不依赖计费字段） | 凭据只读环境变量，run 产物只记模型 id 与变量名；硬预算按工具调用次数与模型回合，token 与费用可得时记录、缺失记 `null` | 采纳推荐：凭据只从环境变量读取，run 产物只记模型 id 与变量名；硬预算按工具调用次数与模型回合，token 与费用可得时记录、缺失记 `null`。 | 硬门槛不依赖 provider 计费字段，凭据不进 run 产物即可满足审计要求。 |
+| D3 | 阶段权限在 Pi 侧的表达 | 可见但由 executor 拒绝 `PHASE_NOT_ALLOWED`（实现最省，但模型会反复试）／只注册允许的工具（模型看不到，executor 仍兜底） | 只注册允许的工具，executor 的阶段与能力校验保留为第二道防线 | 采纳推荐：只注册当前阶段允许且能力已授予的工具，executor 的阶段与能力校验作第二道防线。 | 模型看不到工具就不会尝试，减少无效回合；兜底校验防止绕过。 |
+
+以上三项结论由 owner 于 2026-12-02 批准，实现按结论执行；本规格的模块与文件清单已按 D1 落定（端口在 `src/sessions/port.ts`，绑定在 `src/adapters/pi/client.ts`）。
 
 ## 待评审的其他点
 
 - 模型与 provider 的具体型号由 owner 指定并写入项目配置，本 Stage 不在代码里固化默认模型。
+- 结论（2026-12-02 owner 批准）：采纳推荐，不在代码里固化默认模型。模型 id 与凭据环境变量名由 owner 在步骤 4 开工前给出；未给出前不进入该步骤，也不得猜测模型名或查找密钥。
 - 单会话可验证多个用例，本 Stage 只要求 `caseId` 可切换且事件保留最后一个 `caseId`；逐例隔离由 Stage 3 的演示覆盖。
