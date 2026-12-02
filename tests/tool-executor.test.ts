@@ -17,6 +17,7 @@ interface NoteInput {
 interface NoteOutput {
   path: string
   note: string
+  error?: string
 }
 
 const context: RunContext = {
@@ -46,7 +47,11 @@ function noteTool(options: {
     },
     outputSchema: {
       type: 'object',
-      properties: { path: { type: 'string' }, note: { type: 'string' } },
+      properties: {
+        path: { type: 'string' },
+        note: { type: 'string' },
+        error: { type: 'string' },
+      },
       required: ['path', 'note'],
     },
     handler: async ({ input }) => {
@@ -367,6 +372,242 @@ describe('createToolExecutor', () => {
     })
   })
 
+  it('keeps a successful result whose diagnostic error field is unset', async () => {
+    const { registry } = noteTool({
+      handler: async (input) => ({
+        output: { path: input.path, note: 'hello' },
+        error: undefined,
+      }),
+    })
+    const log = createEventLog()
+    const executor = createToolExecutor({ registry, emit: log.emit })
+
+    const result = await executor.execute({ tool: 'sample.read-note', input: { path: 'a.ts' }, context })
+
+    expect(result).toMatchObject({
+      status: 'ok',
+      output: { path: 'a.ts', note: 'hello' },
+      evidence: [],
+    })
+    expect(log.pairing()).toMatchObject({
+      unpaired: [],
+      pairs: [{ finished: { status: 'ok' } }],
+    })
+  })
+
+  it('keeps a successful result whose diagnostic error field is populated', async () => {
+    const { registry } = noteTool({
+      handler: async (input) => ({
+        output: { path: input.path, note: 'hello' },
+        error: { code: 'DEPRECATION', message: 'legacy field' },
+      }),
+    })
+    const executor = createToolExecutor({ registry })
+
+    const result = await executor.execute({ tool: 'sample.read-note', input: { path: 'a.ts' }, context })
+
+    expect(result).toMatchObject({ status: 'ok', output: { path: 'a.ts', note: 'hello' } })
+  })
+
+  it('keeps a successful result whose output contains an error field', async () => {
+    const { registry } = noteTool({
+      handler: async (input) => ({
+        output: { path: input.path, note: 'hello', error: 'nested diagnostic' },
+      }),
+    })
+    const executor = createToolExecutor({ registry })
+
+    const result = await executor.execute({ tool: 'sample.read-note', input: { path: 'a.ts' }, context })
+
+    expect(result).toMatchObject({
+      status: 'ok',
+      output: { path: 'a.ts', note: 'hello', error: 'nested diagnostic' },
+    })
+  })
+
+  it('prefers a present output over a failure marker in the same result', async () => {
+    const { registry } = noteTool({
+      handler: async (input) => ({
+        output: { path: input.path, note: 'hello' },
+        status: 'error',
+        error: { code: 'INVALID_PARAMS', message: 'contradictory', retryable: false },
+      }),
+    })
+    const executor = createToolExecutor({ registry })
+
+    const result = await executor.execute({ tool: 'sample.read-note', input: { path: 'a.ts' }, context })
+
+    expect(result).toMatchObject({ status: 'ok', output: { path: 'a.ts', note: 'hello' } })
+  })
+
+  it('returns an explicitly marked handler failure with its evidence', async () => {
+    const tool = defineTool<{ path: string }, { path: string }>({
+      name: 'sample.rejecting',
+      version: '1.0.0',
+      kind: 'read',
+      phases: ['explore'],
+      capabilities: ['read:project'],
+      inputSchema: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+      },
+      outputSchema: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+      },
+      handler: async () => ({
+        status: 'error',
+        error: {
+          code: 'INVALID_PARAMS',
+          message: 'path is outside the project',
+          retryable: false,
+          details: { reason: 'outside-project' },
+        },
+        evidence: [{ kind: 'screenshot', ref: 'runs/run-1/outside.png' }],
+      }),
+    })
+    const registry = createToolRegistry()
+    registry.register(tool)
+    const log = createEventLog()
+    const executor = createToolExecutor({ registry, emit: log.emit })
+
+    const result = await executor.execute({
+      tool: 'sample.rejecting',
+      input: { path: '../a.ts' },
+      context,
+    })
+
+    expect(result).toMatchObject({
+      status: 'error',
+      error: {
+        code: 'INVALID_PARAMS',
+        message: 'path is outside the project',
+        retryable: false,
+        details: { reason: 'outside-project' },
+      },
+      evidence: [{ kind: 'screenshot', ref: 'runs/run-1/outside.png' }],
+    })
+    expect(result).not.toHaveProperty('output')
+    expect(log.events()).toHaveLength(2)
+    expect(log.pairing()).toMatchObject({
+      unpaired: [],
+      pairs: [{ finished: { status: 'error', errorCode: 'INVALID_PARAMS' } }],
+    })
+  })
+
+  it('omits evidence from a handler failure that does not carry any', async () => {
+    const { registry } = noteTool({
+      handler: async () => ({
+        status: 'error',
+        error: {
+          code: 'INVALID_PARAMS',
+          message: 'no project selected',
+          retryable: false,
+        },
+      }),
+    })
+    const executor = createToolExecutor({ registry })
+
+    const result = await executor.execute({ tool: 'sample.read-note', input: { path: 'a.ts' }, context })
+
+    expect(result).toMatchObject({ status: 'error', error: { code: 'INVALID_PARAMS' } })
+    expect(result).not.toHaveProperty('evidence')
+  })
+
+  it('validates the shape of an explicit handler failure', async () => {
+    const { registry } = noteTool({
+      handler: async () => ({
+        status: 'error',
+        error: { code: 'NOT_A_TOOL_ERROR', message: 'malformed', retryable: false },
+      }),
+    })
+    const executor = createToolExecutor({ registry })
+
+    const result = await executor.execute({ tool: 'sample.read-note', input: { path: 'a.ts' }, context })
+
+    expect(result).toMatchObject({
+      status: 'error',
+      error: {
+        code: 'OUTPUT_INVALID',
+        details: { issues: [{ path: '$', message: 'expected object' }] },
+      },
+    })
+  })
+
+  it('rejects non-array failure evidence through the output-validation path', async () => {
+    const { registry } = noteTool({
+      handler: async () => ({
+        status: 'error',
+        error: { code: 'INVALID_PARAMS', message: 'bad evidence', retryable: false },
+        evidence: 'runs/run-1/failure.png',
+      }),
+    })
+    const executor = createToolExecutor({ registry })
+
+    const result = await executor.execute({ tool: 'sample.read-note', input: { path: 'a.ts' }, context })
+
+    expect(result).toMatchObject({ status: 'error', error: { code: 'OUTPUT_INVALID' } })
+  })
+
+  it('rejects failure evidence entries with an unknown kind', async () => {
+    const { registry } = noteTool({
+      handler: async () => ({
+        status: 'error',
+        error: { code: 'INVALID_PARAMS', message: 'bad evidence', retryable: false },
+        evidence: [{ kind: 'video', ref: 'runs/run-1/failure.webm' }],
+      }),
+    })
+    const executor = createToolExecutor({ registry })
+
+    const result = await executor.execute({ tool: 'sample.read-note', input: { path: 'a.ts' }, context })
+
+    expect(result).toMatchObject({ status: 'error', error: { code: 'OUTPUT_INVALID' } })
+  })
+
+  it('keeps an error-only legacy result on the output-validation path', async () => {
+    const { registry } = noteTool({
+      handler: async () => ({
+        error: {
+          code: 'INVALID_PARAMS',
+          message: 'path is outside the project',
+          retryable: false,
+        },
+      }),
+    })
+    const executor = createToolExecutor({ registry })
+
+    const result = await executor.execute({ tool: 'sample.read-note', input: { path: 'a.ts' }, context })
+
+    expect(result).toMatchObject({ status: 'error', error: { code: 'OUTPUT_INVALID' } })
+  })
+
+  it('prefers cancellation over an explicit handler failure', async () => {
+    const controller = new AbortController()
+    const { registry } = noteTool({
+      handler: async () => {
+        controller.abort()
+        return {
+          status: 'error',
+          error: { code: 'INVALID_PARAMS', message: 'late failure', retryable: false },
+          evidence: [{ kind: 'screenshot', ref: 'runs/run-1/late.png' }],
+        }
+      },
+    })
+    const executor = createToolExecutor({ registry })
+
+    const result = await executor.execute({
+      tool: 'sample.read-note',
+      input: { path: 'a.ts' },
+      context,
+      signal: controller.signal,
+    })
+
+    expect(result).toMatchObject({ status: 'error', error: { code: 'CANCELLED' } })
+    expect(result).not.toHaveProperty('evidence')
+  })
+
   it('wraps a throwing handler as a retryable failure', async () => {
     const { registry } = noteTool({
       handler: async () => {
@@ -551,6 +792,34 @@ describe('call event log', () => {
     })
 
     expect(log.pairing()).toEqual({ pairs: [], unpaired: ['call-9'] })
+  })
+  it('passes the generated callId to the handler so evidence can be attributed to the call', async () => {
+    let received: string | undefined
+    const tool = defineTool<Record<string, never>, { ok: boolean }>({
+      name: 'sample.evidence',
+      version: '1.0.0',
+      kind: 'read',
+      phases: ['explore'],
+      capabilities: ['read:project'],
+      inputSchema: { type: 'object', properties: {} },
+      outputSchema: {
+        type: 'object',
+        properties: { ok: { type: 'boolean' } },
+        required: ['ok'],
+      },
+      handler: async ({ callId }) => {
+        received = callId
+        return { output: { ok: true } }
+      },
+    })
+    const registry = createToolRegistry()
+    registry.register(tool)
+    const executor = createToolExecutor({ registry, nextCallId: () => 'call-evidence-1' })
+
+    const result = await executor.execute({ tool: 'sample.evidence', input: {}, context })
+
+    expect(result).toMatchObject({ status: 'ok', callId: 'call-evidence-1' })
+    expect(received).toBe('call-evidence-1')
   })
 })
 
