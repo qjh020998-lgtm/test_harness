@@ -11,6 +11,8 @@ export interface BrowserRuntimeOptions {
   readonly session: BrowserSession
   readonly now?: () => number
   readonly nextCallId?: () => string
+  /** 把调用事件同时写到外部 run 日志，便于同一 run 汇总。 */
+  readonly emit?: (event: ToolCallEvent) => void
 }
 
 export interface BrowserRuntime {
@@ -35,7 +37,10 @@ export function createBrowserRuntime(options: BrowserRuntimeOptions): BrowserRun
   const events = createEventLog()
   const executor = createToolExecutor({
     registry,
-    emit: (event: ToolCallEvent) => events.emit(event),
+    emit: (event: ToolCallEvent) => {
+      events.emit(event)
+      options.emit?.(event)
+    },
     now: options.now,
     nextCallId: options.nextCallId,
   })
