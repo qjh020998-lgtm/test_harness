@@ -72,7 +72,7 @@ const KNOWLEDGE_GAP_SCHEMA: Schema = {
   properties: {
     code: {
       type: 'string',
-      enum: ['UNMAPPED_PATH', 'UNKNOWN_MODULE', 'UNKNOWN_ROLE'],
+      enum: ['UNMAPPED_PATH', 'UNKNOWN_MODULE', 'UNKNOWN_ROLE', 'NO_RULES_FOR_ROLE'],
     },
     key: { type: 'string' },
     message: { type: 'string' },
@@ -257,6 +257,26 @@ function createLookupTool(base: KnowledgeBase): ToolDefinition {
         .filter((rule) => rule.moduleId === module.id)
         .filter((rule) => input.role === undefined || rule.role === input.role)
         .map((rule) => ({ ...rule, ref: refFor(base, rule.id) }))
+
+      if (rules.length === 0) {
+        return {
+          output: {
+            knowledgeVersion: base.version,
+            module: resolved,
+            rules,
+            gaps: [
+              {
+                code: 'NO_RULES_FOR_ROLE',
+                key: input.role ?? module.id,
+                message:
+                  input.role === undefined
+                    ? `no rules for module "${module.id}"`
+                    : `no rules for module "${module.id}" and role "${input.role}"`,
+              },
+            ],
+          },
+        }
+      }
 
       return {
         output: { knowledgeVersion: base.version, module: resolved, rules, gaps: [] },

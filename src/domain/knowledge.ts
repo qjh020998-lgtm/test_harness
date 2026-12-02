@@ -35,7 +35,11 @@ export interface KnowledgeBase {
   readonly rules: readonly KnowledgeRule[]
 }
 
-export type KnowledgeGapCode = 'UNMAPPED_PATH' | 'UNKNOWN_MODULE' | 'UNKNOWN_ROLE'
+export type KnowledgeGapCode =
+  | 'UNMAPPED_PATH'
+  | 'UNKNOWN_MODULE'
+  | 'UNKNOWN_ROLE'
+  | 'NO_RULES_FOR_ROLE'
 
 /** 无法映射或无法解析的查询项；缺口是结果的一部分，不用异常表示。 */
 export interface KnowledgeGap {

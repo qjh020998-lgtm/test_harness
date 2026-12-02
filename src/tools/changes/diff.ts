@@ -69,6 +69,7 @@ function canonical(target: string): string {
 
 function rejection(reason: string, details: Readonly<Record<string, unknown>>): ToolHandlerFailure {
   return {
+    status: 'error',
     error: {
       code: 'INVALID_PARAMS',
       message: `changes.diff rejected the request: ${reason}`,
@@ -86,12 +87,14 @@ const STATUS_BY_LETTER: Readonly<Record<string, ChangeStatus>> = {
   R: 'renamed',
   T: 'modified',
   C: 'added',
-  U: 'modified',
 }
 
+const STATUS_RECORD_PATTERN = /^([A-Z])(\d*)$/
+
 /**
- * 解析 `git diff --name-status -z` 的输出。NUL 分隔后，重命名条目为
- * `R<score>,oldPath,newPath`，其余为 `<letter>,path`。
+ * 解析 `git diff --name-status -z` 的输出。NUL 分隔后，重命名与复制条目为
+ * `<letter><score>,sourcePath,targetPath`，其余为 `<letter>,path`。不完整或
+ * 未知记录直接拒绝，避免拼出一条看似合法的伪变更。
  */
 export function parseNameStatus(output: string): ChangeEntry[] {
   const tokens = output.split('\0').filter((token) => token.length > 0)
@@ -99,21 +102,53 @@ export function parseNameStatus(output: string): ChangeEntry[] {
 
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index] as string
-    const status = STATUS_BY_LETTER[token[0] as string] ?? 'modified'
-
-    if (status === 'renamed') {
-      changes.push({
-        status,
-        gitStatus: token,
-        path: tokens[index + 2] as string,
-        oldPath: tokens[index + 1] as string,
-        similarity: Number(token.slice(1)),
-      })
-      index += 2
-    } else {
-      changes.push({ status, gitStatus: token, path: tokens[index + 1] as string })
-      index += 1
+    const record = STATUS_RECORD_PATTERN.exec(token)
+    if (record === null) {
+      throw new Error(`unsupported git status record "${token}"`)
     }
+
+    const letter = record[1] as string
+    const score = record[2] as string
+    const status = STATUS_BY_LETTER[letter]
+    if (status === undefined) {
+      throw new Error(`unsupported git status record "${token}"`)
+    }
+
+    if (letter === 'R' || letter === 'C') {
+      if (score.length === 0) {
+        throw new Error(`missing similarity score in git status record "${token}"`)
+      }
+      const sourcePath = tokens[index + 1]
+      const targetPath = tokens[index + 2]
+      if (sourcePath === undefined || targetPath === undefined) {
+        throw new Error(
+          `incomplete ${letter === 'R' ? 'rename' : 'copy'} record in git status output`,
+        )
+      }
+
+      const similarity = Number(score)
+      if (similarity > 100) {
+        throw new Error(`invalid similarity score in git status record "${token}"`)
+      }
+      changes.push(
+        letter === 'R'
+          ? { status, gitStatus: token, path: targetPath, oldPath: sourcePath, similarity }
+          : { status, gitStatus: token, path: targetPath, copiedFrom: sourcePath, similarity },
+      )
+      index += 2
+      continue
+    }
+
+    if (score.length > 0) {
+      throw new Error(`unexpected similarity score in git status record "${token}"`)
+    }
+    const path = tokens[index + 1]
+    if (path === undefined) {
+      throw new Error(`incomplete git status record "${token}"`)
+    }
+
+    changes.push({ status, gitStatus: token, path })
+    index += 1
   }
 
   changes.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))
@@ -183,7 +218,18 @@ async function readChangeSet(
 
   const diff = await runGit(
     requestedRoot,
-    ['diff', '--name-status', '-z', '-M', '--no-color', mergeBaseSha, headSha, '--'],
+    [
+      'diff',
+      '--name-status',
+      '-z',
+      '-M',
+      '--no-color',
+      // 仓库配置 diff.ignoreSubmodules 不能隐藏固定提交间的 gitlink 变化。
+      '--ignore-submodules=none',
+      mergeBaseSha,
+      headSha,
+      '--',
+    ],
     signal,
   )
   if (!diff.ok) {
@@ -252,6 +298,7 @@ export function createChangesTool(options: ChangesToolOptions): ToolDefinition {
               gitStatus: { type: 'string' },
               path: { type: 'string' },
               oldPath: { type: 'string' },
+              copiedFrom: { type: 'string' },
               similarity: { type: 'integer' },
             },
             required: ['status', 'gitStatus', 'path'],

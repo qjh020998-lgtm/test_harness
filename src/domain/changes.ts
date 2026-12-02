@@ -8,7 +8,9 @@ export interface ChangeEntry {
   readonly path: string
   /** 重命名前的路径，仅 `renamed` 条目携带。 */
   readonly oldPath?: string
-  /** 重命名相似度百分比，仅 `renamed` 条目携带。 */
+  /** 复制来源路径，仅 Git 报告 copy 时携带。 */
+  readonly copiedFrom?: string
+  /** 重命名或复制的相似度百分比。 */
   readonly similarity?: number
 }
 

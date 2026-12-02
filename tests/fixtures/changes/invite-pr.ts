@@ -35,10 +35,49 @@ export interface InvitePrRepo {
 
 const AUTHOR_NAME = 'TestAgent Fixture'
 const AUTHOR_EMAIL = 'fixture@example.test'
+const EMPTY_CONFIG = process.platform === 'win32' ? 'NUL' : '/dev/null'
+
+/**
+ * Environment keys that can redirect Git at another repository, object store or
+ * object format. Fixtures must describe themselves, not the host machine.
+ */
+const REPOSITORY_ENV_KEYS = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR',
+  'GIT_NAMESPACE',
+  'GIT_DEFAULT_HASH',
+  'GIT_DEFAULT_REF_FORMAT',
+  'GIT_TEMPLATE_DIR',
+  'GIT_CEILING_DIRECTORIES',
+  'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+  'GIT_QUARANTINE_PATH',
+] as const
+
+function baseEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env }
+
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('GIT_CONFIG_')) {
+      delete env[key]
+    }
+  }
+  for (const key of REPOSITORY_ENV_KEYS) {
+    delete env[key]
+  }
+
+  env.GIT_CONFIG_NOSYSTEM = '1'
+  env.GIT_CONFIG_GLOBAL = EMPTY_CONFIG
+  env.GIT_PAGER = 'cat'
+  return env
+}
 
 function fixtureEnv(date: string): NodeJS.ProcessEnv {
   return {
-    ...process.env,
+    ...baseEnv(),
     GIT_AUTHOR_NAME: AUTHOR_NAME,
     GIT_AUTHOR_EMAIL: AUTHOR_EMAIL,
     GIT_AUTHOR_DATE: date,
@@ -51,7 +90,7 @@ function fixtureEnv(date: string): NodeJS.ProcessEnv {
 function git(root: string, args: readonly string[], env?: NodeJS.ProcessEnv): string {
   return execFileSync('git', ['-C', root, ...args], {
     encoding: 'utf8',
-    env: env ?? process.env,
+    env: env ?? baseEnv(),
     stdio: ['ignore', 'pipe', 'pipe'],
   })
 }
@@ -64,14 +103,18 @@ function write(root: string, relativePath: string, content: string): void {
 
 function commit(root: string, message: string, date: string): void {
   git(root, ['add', '--all'])
+  commitStaged(root, message, date)
+}
+
+function commitStaged(root: string, message: string, date: string): void {
   git(root, ['commit', '--no-gpg-sign', '--quiet', '-m', message], fixtureEnv(date))
 }
 
 function initRepo(root: string): void {
   mkdirSync(root, { recursive: true })
-  git(root, ['init', '--quiet', '--initial-branch=main'])
-  // Repo-local settings keep the history independent of the machine's
-  // core.autocrlf / file-mode / signing defaults.
+  // Pin SHA-1 and ignore system/global config so the published fixture SHAs do
+  // not depend on GIT_DEFAULT_HASH or the host's Git user configuration.
+  git(root, ['init', '--quiet', '--initial-branch=main', '--object-format=sha1'])
   git(root, ['config', 'user.name', AUTHOR_NAME])
   git(root, ['config', 'user.email', AUTHOR_EMAIL])
   git(root, ['config', 'core.autocrlf', 'false'])
@@ -194,4 +237,72 @@ export function createUnrelatedHistoryRepo(root: string): UnrelatedHistoryRepo {
   commit(root, 'feat: second root', '2026-12-02T09:10:00+0000')
 
   return { root, baseRef: 'main', headRef: 'feature/unrelated' }
+}
+
+export interface GitlinkChangeRepo {
+  readonly root: string
+  readonly baseRef: string
+  readonly headRef: string
+}
+
+/**
+ * Build a repository whose only change between `base` and `head` is a gitlink
+ * (submodule commit) update. The repository deliberately sets
+ * `diff.ignoreSubmodules=all` so a caller that trusts the repository config
+ * would report an empty change set.
+ */
+export function createGitlinkChangeRepo(root: string): GitlinkChangeRepo {
+  initRepo(root)
+  write(root, 'README.md', '# Gitlink history\n')
+  commit(root, 'feat: base project', '2026-12-03T09:00:00+0000')
+
+  git(root, [
+    'update-index',
+    '--add',
+    '--cacheinfo',
+    '160000,1111111111111111111111111111111111111111,sample-component',
+  ])
+  commitStaged(root, 'feat: link sample component', '2026-12-03T09:10:00+0000')
+  git(root, ['tag', 'base'])
+
+  git(root, [
+    'update-index',
+    '--cacheinfo',
+    '160000,2222222222222222222222222222222222222222,sample-component',
+  ])
+  commitStaged(root, 'chore: bump sample component', '2026-12-03T09:20:00+0000')
+  git(root, ['tag', 'head'])
+  git(root, ['config', 'diff.ignoreSubmodules', 'all'])
+
+  return { root, baseRef: 'base', headRef: 'head' }
+}
+
+export interface CopyChangeRepo {
+  readonly root: string
+  readonly baseRef: string
+  readonly headRef: string
+  /** Real `git diff --name-status -z -C --find-copies-harder` output for the pair. */
+  readonly nameStatus: string
+}
+
+/** Build a repository with a real copy record between two commits. */
+export function createCopyChangeRepo(root: string): CopyChangeRepo {
+  initRepo(root)
+  write(root, 'README.md', 'same content\n')
+  commit(root, 'feat: base readme', '2026-12-04T09:00:00+0000')
+  write(root, 'copied-readme.md', 'same content\n')
+  commit(root, 'feat: copy readme', '2026-12-04T09:10:00+0000')
+
+  const nameStatus = git(root, [
+    'diff',
+    '--name-status',
+    '-z',
+    '-C',
+    '--find-copies-harder',
+    'HEAD~1',
+    'HEAD',
+    '--',
+  ])
+
+  return { root, baseRef: 'HEAD~1', headRef: 'HEAD', nameStatus }
 }

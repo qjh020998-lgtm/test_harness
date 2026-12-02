@@ -48,12 +48,17 @@ export interface ToolHandlerArgs<Input> {
 }
 
 export interface ToolHandlerFailure {
+  /** 失败必须显式标记，避免与合法成功结果上的诊断字段混淆。 */
+  readonly status: 'error'
   readonly error: ToolError
+  /** Stage 3 的浏览器失败证据；与成功结果一样按 callId 关联。 */
+  readonly evidence?: readonly EvidenceRef[]
 }
 
 /**
- * handler 要么产出结果，要么返回结构化错误（例如读取范围被拒绝）。
- * 返回错误时执行入口不做输出 schema 校验，直接把错误交给调用方。
+ * handler 要么产出结果，要么返回显式失败。带 `output` 的成功形状优先，
+ * 即使顶层还有 error 等诊断字段也按 Stage 1 的旧规则处理；失败由
+ * `status: 'error'` 识别，执行入口会校验其形状。
  */
 export type ToolHandlerResult<Output> =
   | { readonly output: Output; readonly evidence?: readonly EvidenceRef[] }
