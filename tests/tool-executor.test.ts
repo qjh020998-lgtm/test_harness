@@ -793,6 +793,34 @@ describe('call event log', () => {
 
     expect(log.pairing()).toEqual({ pairs: [], unpaired: ['call-9'] })
   })
+  it('passes the generated callId to the handler so evidence can be attributed to the call', async () => {
+    let received: string | undefined
+    const tool = defineTool<Record<string, never>, { ok: boolean }>({
+      name: 'sample.evidence',
+      version: '1.0.0',
+      kind: 'read',
+      phases: ['explore'],
+      capabilities: ['read:project'],
+      inputSchema: { type: 'object', properties: {} },
+      outputSchema: {
+        type: 'object',
+        properties: { ok: { type: 'boolean' } },
+        required: ['ok'],
+      },
+      handler: async ({ callId }) => {
+        received = callId
+        return { output: { ok: true } }
+      },
+    })
+    const registry = createToolRegistry()
+    registry.register(tool)
+    const executor = createToolExecutor({ registry, nextCallId: () => 'call-evidence-1' })
+
+    const result = await executor.execute({ tool: 'sample.evidence', input: {}, context })
+
+    expect(result).toMatchObject({ status: 'ok', callId: 'call-evidence-1' })
+    expect(received).toBe('call-evidence-1')
+  })
 })
 
 describe('createOfflineRuntime', () => {

@@ -242,7 +242,12 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       let handled: ToolHandlerResult<unknown> | Cancelled | undefined
       try {
         handled = await raceWithAbort(
-          tool.handler({ input: request.input, context: request.context, signal: request.signal }),
+          tool.handler({
+            callId,
+            input: request.input,
+            context: request.context,
+            signal: request.signal,
+          }),
           request.signal,
         )
       } catch (cause) {
