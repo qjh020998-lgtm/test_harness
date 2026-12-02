@@ -23,6 +23,12 @@ export const TOOL_ERROR_CODES = [
   'CANCELLED',
   'HANDLER_FAILED',
   'OUTPUT_INVALID',
+  'STALE_REF',
+  'NAVIGATION_BLOCKED',
+  'ASSERTION_FAILED',
+  'STEP_FAILED',
+  'BROWSER_SESSION_NOT_FOUND',
+  'TRACE_NOT_STARTED',
 ] as const
 
 export type ToolErrorCode = (typeof TOOL_ERROR_CODES)[number]
@@ -42,15 +48,29 @@ export interface EvidenceRef {
 }
 
 export interface ToolHandlerArgs<Input> {
+  /** 本次调用的稳定标识，供证据与失败步骤关联。 */
+  readonly callId: string
   readonly input: Input
   readonly context: RunContext
   readonly signal: AbortSignal | undefined
 }
 
-export interface ToolHandlerResult<Output> {
-  readonly output: Output
+export interface ToolHandlerFailure {
+  /** 失败必须显式标记，避免与合法成功结果上的诊断字段混淆。 */
+  readonly status: 'error'
+  readonly error: ToolError
+  /** Stage 3 的浏览器失败证据；与成功结果一样按 callId 关联。 */
   readonly evidence?: readonly EvidenceRef[]
 }
+
+/**
+ * handler 要么产出结果，要么返回显式失败。带 `output` 的成功形状优先，
+ * 即使顶层还有 error 等诊断字段也按 Stage 1 的旧规则处理；失败由
+ * `status: 'error'` 识别，执行入口会校验其形状。
+ */
+export type ToolHandlerResult<Output> =
+  | { readonly output: Output; readonly evidence?: readonly EvidenceRef[] }
+  | ToolHandlerFailure
 
 export type ToolHandler<Input, Output> = (
   args: ToolHandlerArgs<Input>,
