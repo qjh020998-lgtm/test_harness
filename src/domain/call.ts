@@ -18,6 +18,8 @@ export interface ToolCallFailure {
   readonly version: string
   readonly durationMs: number
   readonly error: ToolError
+  /** handler 返回的失败证据（例如截图、trace）；没有证据时省略。 */
+  readonly evidence?: readonly EvidenceRef[]
 }
 
 export type ToolCallResult = ToolCallSuccess | ToolCallFailure

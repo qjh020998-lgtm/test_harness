@@ -1,14 +1,16 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import type { RunContext } from '../src/domain/context.js'
 import type { ToolCallEvent } from '../src/domain/events.js'
-import { createChangesTool, CHANGES_DIFF_TOOL } from '../src/tools/changes/index.js'
+import { createChangesTool, CHANGES_DIFF_TOOL, parseNameStatus } from '../src/tools/changes/index.js'
 import { createToolExecutor, type ToolExecutor } from '../src/tools/executor.js'
 import { createToolRegistry } from '../src/tools/registry.js'
 import {
+  createCopyChangeRepo,
+  createGitlinkChangeRepo,
   createInvitePrRepo,
   createUnrelatedHistoryRepo,
   INVITE_PR,
@@ -151,6 +153,7 @@ describe('changes.diff', () => {
         },
       },
     })
+    expect(result).not.toHaveProperty('evidence')
   })
 
   it('rejects a subdirectory offered as the project root', async () => {
@@ -213,6 +216,25 @@ describe('changes.diff', () => {
     })
   })
 
+  it('rejects an unknown head revision', async () => {
+    const { executor } = runtimeFor(repo.root)
+
+    const result = await executor.execute({
+      tool: CHANGES_DIFF_TOOL,
+      input: { base: INVITE_PR.baseRef, head: 'missing-head' },
+      context,
+    })
+
+    expect(result).toMatchObject({
+      status: 'error',
+      error: {
+        code: 'INVALID_PARAMS',
+        retryable: false,
+        details: { reason: 'unknown-revision', ref: 'missing-head' },
+      },
+    })
+  })
+
   it('rejects revisions that have no merge base', async () => {
     const unrelated = createUnrelatedHistoryRepo(path.join(tempRoot, 'unrelated'))
     const { executor } = runtimeFor(unrelated.root)
@@ -231,7 +253,7 @@ describe('changes.diff', () => {
         details: { reason: 'no-merge-base' },
       },
     })
-  })
+  }, 30_000)
 
   it('reports invalid input through the unified entry', async () => {
     const { executor } = runtimeFor(repo.root)
@@ -278,5 +300,109 @@ describe('changes.diff', () => {
       callId: 'changes-call-1',
       status: 'ok',
     })
+  })
+
+  it('reports gitlink changes even when the repository ignores submodules', async () => {
+    const gitlink = createGitlinkChangeRepo(path.join(tempRoot, 'gitlink'))
+    const { executor } = runtimeFor(gitlink.root)
+
+    const result = await executor.execute({
+      tool: CHANGES_DIFF_TOOL,
+      input: { base: gitlink.baseRef, head: gitlink.headRef },
+      context,
+    })
+
+    expect(result).toMatchObject({
+      status: 'ok',
+      output: {
+        changes: [{ status: 'modified', gitStatus: 'M', path: 'sample-component' }],
+      },
+    })
+  }, 30_000)
+
+  it('keeps the fixed commits when the environment requests SHA-256', () => {
+    const hostileConfig = path.join(tempRoot, 'hostile.gitconfig')
+    writeFileSync(
+      hostileConfig,
+      [
+        '[commit]',
+        '\tgpgsign = true',
+        '[init]',
+        '\tdefaultObjectFormat = sha256',
+        '[core]',
+        '\tautocrlf = true',
+      ].join('\n'),
+      'utf8',
+    )
+
+    const previousHash = process.env.GIT_DEFAULT_HASH
+    const previousGlobal = process.env.GIT_CONFIG_GLOBAL
+    process.env.GIT_DEFAULT_HASH = 'sha256'
+    process.env.GIT_CONFIG_GLOBAL = hostileConfig
+
+    try {
+      const pinned = createInvitePrRepo(path.join(tempRoot, 'sha256-requested'))
+
+      expect(pinned.baseSha).toBe('a34bdb873351e3be52a3d81b7794deed9293169f')
+      expect(pinned.headSha).toBe('dbeadc867fb3da7fe82e7a492f2615910fc0c8a9')
+      expect(pinned.mergeBaseSha).toBe('42e00746a28e820c5d733c3cbed147c7b737859a')
+    } finally {
+      if (previousHash === undefined) {
+        delete process.env.GIT_DEFAULT_HASH
+      } else {
+        process.env.GIT_DEFAULT_HASH = previousHash
+      }
+      if (previousGlobal === undefined) {
+        delete process.env.GIT_CONFIG_GLOBAL
+      } else {
+        process.env.GIT_CONFIG_GLOBAL = previousGlobal
+      }
+    }
+  }, 30_000)
+
+  it('consumes both paths of a real Git copy record', () => {
+    const copy = createCopyChangeRepo(path.join(tempRoot, 'copy'))
+
+    expect(parseNameStatus(copy.nameStatus)).toEqual([
+      {
+        status: 'added',
+        gitStatus: 'C100',
+        path: 'copied-readme.md',
+        copiedFrom: 'README.md',
+        similarity: 100,
+      },
+    ])
+  }, 30_000)
+
+  it('rejects an incomplete rename record instead of inventing a path', () => {
+    expect(() => parseNameStatus('R100\0old.ts\0')).toThrow(/incomplete/i)
+  })
+
+  it('rejects an incomplete copy record instead of inventing a path', () => {
+    expect(() => parseNameStatus('C100\0README.md\0')).toThrow(/incomplete/i)
+  })
+
+  it('rejects an unsupported status record', () => {
+    expect(() => parseNameStatus('X\0file.ts\0')).toThrow(/unsupported/i)
+  })
+
+  it('rejects a rename record without a similarity score', () => {
+    expect(() => parseNameStatus('R\0old.ts\0new.ts\0')).toThrow(/similarity/i)
+  })
+
+  it('rejects a similarity score above the Git range', () => {
+    expect(() => parseNameStatus('R101\0old.ts\0new.ts\0')).toThrow(/similarity/i)
+  })
+
+  it('rejects a single-path record that is missing its path', () => {
+    expect(() => parseNameStatus('M\0')).toThrow(/incomplete/i)
+  })
+
+  it('rejects a similarity score on a record that has no source path', () => {
+    expect(() => parseNameStatus('M100\0file.ts\0')).toThrow(/unexpected/i)
+  })
+
+  it('returns no entries for an empty diff', () => {
+    expect(parseNameStatus('')).toEqual([])
   })
 })

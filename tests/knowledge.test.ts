@@ -271,6 +271,64 @@ describe('knowledge.lookup', () => {
     })
   })
 
+  it('reports a gap when a known role has no rule for the module', async () => {
+    const base: KnowledgeBase = {
+      version: 'test-2',
+      sourcePath: 'tests/fixtures/knowledge/partial.ts',
+      roles: ['admin', 'member'],
+      modules: [
+        {
+          id: 'members',
+          title: 'Members',
+          paths: ['src/members'],
+          journeyIds: ['members.invite'],
+        },
+        { id: 'billing', title: 'Billing', paths: ['src/billing'], journeyIds: [] },
+      ],
+      rules: [
+        {
+          id: 'members.invite.admin-allowed',
+          moduleId: 'members',
+          journeyId: 'members.invite',
+          role: 'admin',
+          condition: 'An admin opens the members page.',
+          expected: 'The admin can invite.',
+        },
+      ],
+    }
+    const executor = runtime(base)
+
+    const member = await executor.execute({
+      tool: KNOWLEDGE_LOOKUP_TOOL,
+      input: { moduleId: 'members', role: 'member' },
+      context,
+    })
+
+    expect(member).toMatchObject({
+      status: 'ok',
+      output: {
+        module: { id: 'members' },
+        rules: [],
+        gaps: [{ code: 'NO_RULES_FOR_ROLE', key: 'member' }],
+      },
+    })
+
+    const empty = await executor.execute({
+      tool: KNOWLEDGE_LOOKUP_TOOL,
+      input: { moduleId: 'billing' },
+      context,
+    })
+
+    expect(empty).toMatchObject({
+      status: 'ok',
+      output: {
+        module: { id: 'billing' },
+        rules: [],
+        gaps: [{ code: 'NO_RULES_FOR_ROLE', key: 'billing' }],
+      },
+    })
+  })
+
   it('points every reference at a source file that defines the entry', async () => {
     const executor = runtime()
 
