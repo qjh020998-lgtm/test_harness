@@ -4,6 +4,7 @@ import path from 'node:path'
 
 import type { ToolCallResult, ToolCallFailure } from '../../src/domain/call.js'
 import type { RunContext } from '../../src/domain/context.js'
+import type { ToolCallEvent } from '../../src/domain/events.js'
 import { createBrowserRuntime, type BrowserRuntime } from '../../src/harness/browser-runtime.js'
 import { createEvidenceStore, type EvidenceStore } from '../../src/tools/browser/evidence.js'
 import { openPlaywrightBrowserSession } from '../../src/adapters/playwright/session.js'
@@ -84,19 +85,30 @@ export interface OpenRoleOptions {
   readonly sessionId: string
   readonly caseId: string
   readonly trace?: boolean
+  /** 指定时把证据写到已有 run 的证据目录，不另行创建临时目录。 */
+  readonly evidenceRoot?: string
+  /** 把浏览器工具事件同时写到外部 run 日志。 */
+  readonly emit?: (event: ToolCallEvent) => void
+  readonly nextCallId?: () => string
 }
 
 /** 打开一个独立的浏览器上下文、证据目录和工具运行时，并按角色从登录入口进入站点。 */
 export async function openRole(options: OpenRoleOptions): Promise<RoleSession> {
   const { site, role, runId, sessionId, caseId } = options
-  const evidenceRoot = await mkdtemp(path.join(tmpdir(), 'browser-evidence-'))
+  const ownsEvidenceRoot = options.evidenceRoot === undefined
+  const evidenceRoot =
+    options.evidenceRoot ?? (await mkdtemp(path.join(tmpdir(), 'browser-evidence-')))
   const evidence = createEvidenceStore({ rootDir: evidenceRoot, runId, sessionId, caseId })
   const opened = await openPlaywrightBrowserSession({
     origin: site.origin,
     evidence,
     trace: options.trace,
   })
-  const runtime = createBrowserRuntime({ session: opened.session })
+  const runtime = createBrowserRuntime({
+    session: opened.session,
+    emit: options.emit,
+    nextCallId: options.nextCallId,
+  })
   const context: RunContext = {
     runId,
     sessionId,
@@ -112,7 +124,7 @@ export async function openRole(options: OpenRoleOptions): Promise<RoleSession> {
     initialSnapshot = await login(call, site.url, role)
   } catch (cause) {
     await opened.close()
-    await rm(evidenceRoot, { recursive: true, force: true })
+    if (ownsEvidenceRoot) await rm(evidenceRoot, { recursive: true, force: true })
     throw cause
   }
 
@@ -125,7 +137,7 @@ export async function openRole(options: OpenRoleOptions): Promise<RoleSession> {
     call,
     async close() {
       await opened.close()
-      await rm(evidenceRoot, { recursive: true, force: true })
+      if (ownsEvidenceRoot) await rm(evidenceRoot, { recursive: true, force: true })
     },
   }
 }
