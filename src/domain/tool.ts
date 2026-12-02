@@ -23,6 +23,12 @@ export const TOOL_ERROR_CODES = [
   'CANCELLED',
   'HANDLER_FAILED',
   'OUTPUT_INVALID',
+  'STALE_REF',
+  'NAVIGATION_BLOCKED',
+  'ASSERTION_FAILED',
+  'STEP_FAILED',
+  'BROWSER_SESSION_NOT_FOUND',
+  'TRACE_NOT_STARTED',
 ] as const
 
 export type ToolErrorCode = (typeof TOOL_ERROR_CODES)[number]
@@ -42,6 +48,8 @@ export interface EvidenceRef {
 }
 
 export interface ToolHandlerArgs<Input> {
+  /** 本次调用的稳定标识，供证据与失败步骤关联。 */
+  readonly callId: string
   readonly input: Input
   readonly context: RunContext
   readonly signal: AbortSignal | undefined
