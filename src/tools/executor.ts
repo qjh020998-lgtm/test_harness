@@ -2,7 +2,8 @@ import type { RunContext } from '../domain/context.js'
 import type { ToolCallFailure, ToolCallResult, ToolCallSuccess } from '../domain/call.js'
 import type { ToolCallEvent } from '../domain/events.js'
 import { validate } from '../domain/schema.js'
-import type { ToolError, ToolHandlerResult } from '../domain/tool.js'
+import { TOOL_ERROR_CODES } from '../domain/tool.js'
+import type { EvidenceRef, ToolError, ToolHandlerResult } from '../domain/tool.js'
 import type { ToolRegistry } from './registry.js'
 
 export interface ToolCallRequest {
@@ -44,6 +45,75 @@ function describeCause(cause: unknown): string {
   } catch {
     return 'unprintable error'
   }
+}
+
+type HandlerOutcome =
+  | {
+      readonly kind: 'success'
+      readonly output: unknown
+      readonly evidence: readonly EvidenceRef[] | undefined
+    }
+  | {
+      readonly kind: 'failure'
+      readonly error: ToolError
+      readonly evidence: readonly EvidenceRef[] | undefined
+    }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isToolError(value: unknown): value is ToolError {
+  if (!isRecord(value)) return false
+  return (
+    typeof value.message === 'string' &&
+    typeof value.retryable === 'boolean' &&
+    typeof value.code === 'string' &&
+    (TOOL_ERROR_CODES as readonly string[]).includes(value.code)
+  )
+}
+
+const EVIDENCE_KINDS: readonly string[] = ['file', 'screenshot', 'trace', 'log']
+
+function isEvidenceRef(value: unknown): value is EvidenceRef {
+  if (!isRecord(value)) return false
+  return (
+    typeof value.ref === 'string' &&
+    typeof value.kind === 'string' &&
+    EVIDENCE_KINDS.includes(value.kind)
+  )
+}
+
+function readFailureEvidence(
+  value: Record<string, unknown>,
+): readonly EvidenceRef[] | undefined | 'invalid' {
+  if (value.evidence === undefined) return undefined
+  if (!Array.isArray(value.evidence) || !value.evidence.every(isEvidenceRef)) return 'invalid'
+  return value.evidence
+}
+
+/**
+ * Stage 1 的成功形状（带 `output`）优先，即使同一对象还带 `error` 诊断字段。
+ * 失败必须显式标记 `status: 'error'`，并校验错误与证据形状；无法识别的
+ * 形状交回既有输出校验路径。
+ */
+function readHandlerOutcome(value: unknown): HandlerOutcome | undefined {
+  if (!isRecord(value)) return undefined
+
+  if ('output' in value) {
+    return {
+      kind: 'success',
+      output: value.output,
+      evidence: value.evidence as readonly EvidenceRef[] | undefined,
+    }
+  }
+
+  if (value.status !== 'error' || !isToolError(value.error)) return undefined
+
+  const evidence = readFailureEvidence(value)
+  if (evidence === 'invalid') return undefined
+
+  return { kind: 'failure', error: value.error, evidence }
 }
 
 /** 等待 handler，同时允许取消信号打断；取消时 handler 的后续结果被忽略。 */
@@ -113,7 +183,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
 
       emit({ ...eventBase, type: 'tool.call.started', at: startedAt })
 
-      const fail = (error: ToolError): ToolCallFailure => {
+      const fail = (error: ToolError, evidence?: readonly EvidenceRef[]): ToolCallFailure => {
         const durationMs = now() - startedAt
         emit({
           ...eventBase,
@@ -123,7 +193,15 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
           durationMs,
           errorCode: error.code,
         })
-        return { status: 'error', callId, tool: tool.name, version: tool.version, durationMs, error }
+        return {
+          status: 'error',
+          callId,
+          tool: tool.name,
+          version: tool.version,
+          durationMs,
+          error,
+          ...(evidence && evidence.length > 0 ? { evidence } : {}),
+        }
       }
 
       if (!tool.phases.includes(request.context.phase)) {
@@ -161,7 +239,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         })
       }
 
-      let handled: ToolHandlerResult<unknown> | Cancelled
+      let handled: ToolHandlerResult<unknown> | Cancelled | undefined
       try {
         handled = await raceWithAbort(
           tool.handler({ input: request.input, context: request.context, signal: request.signal }),
@@ -184,7 +262,12 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         return fail(cancelledError())
       }
 
-      const output = handled?.output
+      const carried = readHandlerOutcome(handled)
+      if (carried?.kind === 'failure') {
+        return fail(carried.error, carried.evidence)
+      }
+
+      const output = carried?.kind === 'success' ? carried.output : undefined
       const outputIssues = validate(tool.outputSchema, output)
       if (outputIssues.length > 0) {
         return fail({
@@ -211,7 +294,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         version: tool.version,
         durationMs,
         output,
-        evidence: handled.evidence ?? [],
+        evidence: carried?.kind === 'success' ? carried.evidence ?? [] : [],
       }
       return success
     },
