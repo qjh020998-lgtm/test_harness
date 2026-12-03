@@ -9,13 +9,13 @@
 - [Pi 原生能力、发布归属与 SDK 实测](pi-native-evidence.md)
 - [Phase 1 工具去留、持久化缺口与迁移路线](phase1-pi-migration-review.md)
 
-Stage 1 验收不通过，返修并复核前 Stage 2、3 保持 `planning`。本期采用 Pi 原生模型、工具循环、取消及聊天持久化，项目负责业务工具、授权、审计和写后查证。
+Stage 1 验收不通过；返修已完成在 `stage1-phase2`，等 owner 复验期间状态为 `reviewing`，复验前 Stage 2、3 保持 `planning`。本期采用 Pi 原生模型、工具循环、取消及聊天持久化，项目负责业务工具、授权、审计和写后查证。
 
 ## Stage 拆分与状态
 
 | Stage | 工作单元 | 开工依赖 | 验收与交接 | 状态与规格 |
 |---|---|---|---|---|
-| `stage1-20261202` | run/session/case 标识、run 目录、输入版本固定、事件落盘与检查点 | [Phase 1 Stage 4 交接产出](../phase1/stage4-20261201/validation.md#交接产出) | 一次 run 从创建到落盘可追溯；恢复时核对原 manifest，可信事件保留作用域，坏尾及坏检查点有可复核的回退。向 Stage 2 交付 run 产物布局、事件与检查点读取方式。 | **验收不通过，待返修** · [需求](stage1-20261202/requirement.md) · [计划](stage1-20261202/plan.md) · [验收](stage1-20261202/validation.md) |
+| `stage1-20261202` | run/session/case 标识、run 目录、输入版本固定、事件落盘与检查点 | [Phase 1 Stage 4 交接产出](../phase1/stage4-20261201/validation.md#交接产出) | 一次 run 从创建到落盘可追溯；恢复时核对原 manifest，可信事件保留作用域，坏尾及坏检查点有可复核的回退。向 Stage 2 交付 run 产物布局、事件与检查点读取方式。 | **验收不通过，待返修 → reviewing（待复验）** · [需求](stage1-20261202/requirement.md) · [计划](stage1-20261202/plan.md) · [验收](stage1-20261202/validation.md) |
 | `stage2-20261202` | Pi 会话接入（最小）：工具暴露、阶段权限、最小上下文、预算与取消 | [Stage 1 交接](stage1-20261202/validation.md#交接产出) | Pi 会话只看到当前阶段允许的工具；模型的工具调用走同一个 executor；预算耗尽与取消有明确结果。向 Stage 3 交付会话端口、可见工具规则与预算结果格式。 | `planning` · [需求](stage2-20261202/requirement.md) · [计划](stage2-20261202/plan.md) · [验收](stage2-20261202/validation.md) |
 | `stage3-20261202` | 中断恢复与双角色验收演示 | [Stage 2 交接](stage2-20261202/validation.md#交接产出) | 同一 run 内管理员与普通成员分别验证邀请流程；模拟中断后恢复先查证现状，能报告未完成且绝不重复发出邀请；结果可追溯（事件 + 证据 + 断言）。向 Phase 3 交付运行记录与恢复规则。 | `planning` · [需求](stage3-20261202/requirement.md) · [计划](stage3-20261202/plan.md) · [验收](stage3-20261202/validation.md) |
 
