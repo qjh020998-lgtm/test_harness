@@ -20,7 +20,7 @@ import type { RunContext } from '../src/domain/context.js'
 import { createRunManifest } from '../src/domain/run.js'
 import { pairCallEvents } from '../src/harness/event-log.js'
 import { createOfflineRuntime } from '../src/harness/offline-runtime.js'
-import { createRunStore } from '../src/harness/run-store.js'
+import { createRunStore, type RunPaths } from '../src/harness/run-store.js'
 
 const FIXED_NOW = Date.UTC(2026, 11, 2, 10, 15, 30)
 const RUN_ID = 'run-20261202T101530Z-a1b2c3'
@@ -78,7 +78,10 @@ describe('检查点构造', () => {
       phase: 'explore',
       at: FIXED_NOW,
       lastCallId: 'call-3',
-      completedCaseIds: ['case-1', 'case-2', 'case-1'],
+      pairedCallIds: ['call-1', 'call-1'],
+      pairedCaseIds: ['case-1', 'case-2', 'case-1'],
+      pendingCallIds: ['call-2', 'call-2'],
+      failedCallIds: ['call-4', 'call-4'],
       pendingWriteCallIds: ['call-3', 'call-3'],
     })
 
@@ -91,7 +94,10 @@ describe('检查点构造', () => {
       phase: 'explore',
       at: FIXED_NOW,
       lastCallId: 'call-3',
-      completedCaseIds: ['case-1', 'case-2'],
+      pairedCallIds: ['call-1'],
+      pairedCaseIds: ['case-1', 'case-2'],
+      pendingCallIds: ['call-2'],
+      failedCallIds: ['call-4'],
       pendingWriteCallIds: ['call-3'],
     })
   })
@@ -102,7 +108,10 @@ describe('检查点构造', () => {
       sessionId: SESSION_ID,
       phase: 'plan',
       at: FIXED_NOW,
-      completedCaseIds: [],
+      pairedCallIds: [],
+      pairedCaseIds: [],
+      pendingCallIds: [],
+      failedCallIds: [],
       pendingWriteCallIds: [],
     })
 
@@ -112,7 +121,10 @@ describe('检查点构造', () => {
       'sessionId',
       'phase',
       'at',
-      'completedCaseIds',
+      'pairedCallIds',
+      'pairedCaseIds',
+      'pendingCallIds',
+      'failedCallIds',
       'pendingWriteCallIds',
     ])
   })
@@ -123,7 +135,10 @@ describe('检查点构造', () => {
       sessionId: SESSION_ID,
       phase: 'unknown' as ToolPhase,
       at: FIXED_NOW,
-      completedCaseIds: [],
+      pairedCallIds: [],
+      pairedCaseIds: [],
+      pendingCallIds: [],
+      failedCallIds: [],
       pendingWriteCallIds: [],
     })
 
@@ -142,7 +157,10 @@ describe('检查点写入与读回', () => {
       phase: 'explore',
       at: FIXED_NOW,
       lastCallId: 'call-1',
-      completedCaseIds: [],
+      pairedCallIds: [],
+      pairedCaseIds: [],
+      pendingCallIds: [],
+      failedCallIds: [],
       pendingWriteCallIds: [],
     }).checkpoint
     const second = createCheckpoint({
@@ -152,7 +170,10 @@ describe('检查点写入与读回', () => {
       phase: 'explore',
       at: FIXED_NOW + 10,
       lastCallId: 'call-2',
-      completedCaseIds: ['case-1'],
+      pairedCallIds: ['call-1'],
+      pairedCaseIds: ['case-1'],
+      pendingCallIds: [],
+      failedCallIds: [],
       pendingWriteCallIds: ['call-2'],
     }).checkpoint
 
@@ -178,7 +199,10 @@ describe('检查点写入与读回', () => {
       phase: 'explore',
       at: FIXED_NOW,
       lastCallId: 'call-2',
-      completedCaseIds: [],
+      pairedCallIds: [],
+      pairedCaseIds: [],
+      pendingCallIds: ['call-2'],
+      failedCallIds: [],
       pendingWriteCallIds: ['call-2'],
     }).checkpoint
     writeCheckpoint(checkpointFile, interrupted)
@@ -210,7 +234,7 @@ describe('从事件重算检查点', () => {
     expect(issues).toEqual([])
     expect(checkpoint.caseId).toBe('case-2')
     expect(checkpoint.lastCallId).toBe('call-2')
-    expect(checkpoint.completedCaseIds).toEqual(['case-1'])
+    expect(checkpoint.pairedCaseIds).toEqual(['case-1'])
     expect(checkpoint.pendingWriteCallIds).toEqual(['call-2'])
   })
 
@@ -230,7 +254,7 @@ describe('从事件重算检查点', () => {
       writeTools: WRITE_TOOLS,
     })
 
-    expect(checkpoint.completedCaseIds).toEqual(['case-1'])
+    expect(checkpoint.pairedCaseIds).toEqual(['case-1'])
     expect(checkpoint.pendingWriteCallIds).toEqual([])
   })
 
@@ -246,7 +270,10 @@ describe('从事件重算检查点', () => {
 
     expect(issues).toEqual([])
     expect(checkpoint).toMatchObject({
-      completedCaseIds: [],
+      pairedCallIds: [],
+      pairedCaseIds: [],
+      pendingCallIds: [],
+      failedCallIds: [],
       pendingWriteCallIds: [],
     })
     expect('lastCallId' in checkpoint).toBe(false)
@@ -276,7 +303,7 @@ describe('中断演练', () => {
   it('两次调用含一次失败后中断，末行截断不抛错，检查点与未配对调用仍可核对', async () => {
     const runsRoot = path.join(workspace, 'runs')
     const store = createRunStore({ runsRoot })
-    const paths = store.openRun(
+    const opened = store.openRun(
       createRunManifest({
         runId: RUN_ID,
         pr: {
@@ -298,6 +325,8 @@ describe('中断演练', () => {
         startedAt: FIXED_NOW,
       }).manifest,
     )
+    expect(opened.status).toBe('created')
+    const paths = opened.status === 'created' ? opened.paths : ({} as RunPaths)
 
     const context: RunContext = {
       runId: RUN_ID,
@@ -358,6 +387,7 @@ describe('中断演练', () => {
     expect(store.readManifest(RUN_ID)).toMatchObject({ status: 'ok' })
 
     const read = store.readEvents(RUN_ID)
+    expect(read.status).toBe('ok')
     expect(read.incompleteLine).toBe(true)
     expect(read.events).toHaveLength(5)
     expect(read.events.map((event) => event.callId)).toEqual([
@@ -375,7 +405,7 @@ describe('中断演练', () => {
       caseId: 'case-2',
       phase: 'explore',
       lastCallId: 'call-3',
-      completedCaseIds: ['case-1'],
+      pairedCaseIds: ['case-1'],
       pendingWriteCallIds: ['call-3'],
     })
 
@@ -384,7 +414,7 @@ describe('中断演练', () => {
     expect(pairing.unpaired).toEqual(['call-3'])
     const allCaseIds = read.events.flatMap((event) => (event.caseId ? [event.caseId] : []))
     const unfinished = [...new Set(allCaseIds)].filter(
-      (caseId) => !(checkpoint?.completedCaseIds ?? []).includes(caseId),
+      (caseId) => !(checkpoint?.pairedCaseIds ?? []).includes(caseId),
     )
     expect(unfinished).toEqual(['case-2'])
   })

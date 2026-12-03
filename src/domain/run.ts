@@ -59,6 +59,39 @@ export function newCaseId(source: IdSource = {}): string {
   return scopedId('case', source)
 }
 
+/** runId 不合法的原因；`code` 供调用方分支，`message` 供直接展示。 */
+export interface RunIdIssue {
+  readonly code: 'not-a-string' | 'empty' | 'path-separator' | 'relative-path' | 'not-a-name'
+  readonly message: string
+}
+
+const RUN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+
+/**
+ * 校验 runId 能否作为 `runs/` 下的单一目录名。
+ *
+ * 合法的 id 必须是单段名字：不含路径分隔符、不是 `.`/`..`、不以点开头，
+ * 因此拼出来的路径不会落到 runs 之外。所有接受 runId 的入口共用这一判定。
+ */
+export function runIdIssue(runId: unknown): RunIdIssue | undefined {
+  if (typeof runId !== 'string') {
+    return { code: 'not-a-string', message: 'runId must be a string' }
+  }
+  if (runId.trim() === '') {
+    return { code: 'empty', message: 'runId must not be empty' }
+  }
+  if (runId.includes('/') || runId.includes('\\')) {
+    return { code: 'path-separator', message: 'runId must be a single path segment' }
+  }
+  if (runId === '.' || runId === '..') {
+    return { code: 'relative-path', message: 'runId must not be a relative path reference' }
+  }
+  if (!RUN_ID_PATTERN.test(runId)) {
+    return { code: 'not-a-name', message: 'runId must match [A-Za-z0-9][A-Za-z0-9._-]*' }
+  }
+  return undefined
+}
+
 /** manifest 的落盘版本号；字段变化时递增，旧 manifest 不静默复用。 */
 export const RUN_MANIFEST_VERSION = '1'
 
@@ -243,19 +276,47 @@ export function compareManifest(
   manifest: RunManifest,
   current: InputVersion,
 ): readonly ManifestDifference[] {
+  return differences(manifest, {
+    pr: current.pr,
+    knowledgeVersion: current.knowledgeVersion,
+    configDigest: configDigest(current.config),
+  })
+}
+
+/**
+ * 核对两份 manifest 的输入版本，已落盘 manifest 在这里只读。
+ * 用于重开 run：同一输入可复用，任一字段漂移都由调用方新开 run。
+ */
+export function compareManifestInputs(
+  recorded: RunManifest,
+  current: RunManifest,
+): readonly ManifestDifference[] {
+  return differences(recorded, current)
+}
+
+interface RecordedVersion {
+  readonly pr: { readonly baseSha: string; readonly headSha: string; readonly mergeBase: string }
+  readonly knowledgeVersion: string
+  readonly configDigest: string
+}
+
+function differences(
+  recorded: RunManifest,
+  current: RecordedVersion,
+): readonly ManifestDifference[] {
   const currentValues: Readonly<Record<ManifestVersionField, string>> = {
     baseSha: current.pr.baseSha,
     headSha: current.pr.headSha,
     mergeBase: current.pr.mergeBase,
     knowledgeVersion: current.knowledgeVersion,
-    configDigest: configDigest(current.config),
+    configDigest: current.configDigest,
   }
   const recordedValues: Readonly<Record<ManifestVersionField, string>> = {
-    baseSha: manifest.pr.baseSha,
-    headSha: manifest.pr.headSha,
-    mergeBase: manifest.pr.mergeBase,
-    knowledgeVersion: manifest.knowledgeVersion,
-    configDigest: manifest.configDigest,
+    baseSha: recorded.pr.baseSha,
+    headSha: recorded.pr.headSha,
+    mergeBase: recorded.pr.mergeBase,
+    knowledgeVersion: recorded.knowledgeVersion,
+    configDigest: recorded.configDigest,
   }
 
   const differences: ManifestDifference[] = []
@@ -287,7 +348,10 @@ export interface SessionRecord {
 }
 
 /**
- * 中断后可读回的最简状态：最后一次调用、已完成用例与未确认的写调用。
+ * 中断后可读回的最简状态：最后一次调用、调用层的配对结果与未确认的写调用。
+ *
+ * 这里只描述「调用是否配对且以 ok 结束」，不代表业务用例通过；业务结论
+ * 由调用方按断言与证据给出（见 `checkpoint.ts` 的恢复入口）。
  * 每次工具调用事件后覆盖写一条，恢复只读最后一条。
  */
 export interface Checkpoint {
@@ -298,6 +362,14 @@ export interface Checkpoint {
   readonly phase: ToolPhase
   readonly at: number
   readonly lastCallId?: string
-  readonly completedCaseIds: readonly string[]
+  /** 开始与结束事件都齐的 callId。 */
+  readonly pairedCallIds: readonly string[]
+  /** 该用例的全部调用都已配对且结束在 `ok`；仅调用层结论。 */
+  readonly pairedCaseIds: readonly string[]
+  /** 只有开始事件、缺结束事件的 callId。 */
+  readonly pendingCallIds: readonly string[]
+  /** 结束在 `ok` 之外（失败或取消）的 callId。 */
+  readonly failedCallIds: readonly string[]
+  /** 写调用里未配对或结束非 `ok` 的 callId，恢复时先查证。 */
   readonly pendingWriteCallIds: readonly string[]
 }

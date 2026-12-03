@@ -25,7 +25,10 @@ const CHECKPOINT_SCHEMA: Schema = {
     phase: { type: 'string', enum: TOOL_PHASES },
     at: { type: 'number' },
     lastCallId: { type: 'string' },
-    completedCaseIds: { type: 'array', items: { type: 'string' } },
+    pairedCallIds: { type: 'array', items: { type: 'string' } },
+    pairedCaseIds: { type: 'array', items: { type: 'string' } },
+    pendingCallIds: { type: 'array', items: { type: 'string' } },
+    failedCallIds: { type: 'array', items: { type: 'string' } },
     pendingWriteCallIds: { type: 'array', items: { type: 'string' } },
   },
   required: [
@@ -34,12 +37,15 @@ const CHECKPOINT_SCHEMA: Schema = {
     'sessionId',
     'phase',
     'at',
-    'completedCaseIds',
+    'pairedCallIds',
+    'pairedCaseIds',
+    'pendingCallIds',
+    'failedCallIds',
     'pendingWriteCallIds',
   ],
 }
 
-/** 构造检查点的输入：调用方累积的已完成用例与未确认写调用。 */
+/** 构造检查点的输入：调用方按事件给出的调用层结论与未确认写调用。 */
 export interface CheckpointInput {
   readonly runId: string
   readonly sessionId: string
@@ -47,7 +53,10 @@ export interface CheckpointInput {
   readonly phase: ToolPhase
   readonly at: number
   readonly lastCallId?: string
-  readonly completedCaseIds: readonly string[]
+  readonly pairedCallIds: readonly string[]
+  readonly pairedCaseIds: readonly string[]
+  readonly pendingCallIds: readonly string[]
+  readonly failedCallIds: readonly string[]
   readonly pendingWriteCallIds: readonly string[]
 }
 
@@ -96,13 +105,16 @@ export function createCheckpoint(input: CheckpointInput): {
     phase: input.phase,
     at: input.at,
     ...(input.lastCallId === undefined ? {} : { lastCallId: input.lastCallId }),
-    completedCaseIds: unique(input.completedCaseIds),
+    pairedCallIds: unique(input.pairedCallIds),
+    pairedCaseIds: unique(input.pairedCaseIds),
+    pendingCallIds: unique(input.pendingCallIds),
+    failedCallIds: unique(input.failedCallIds),
     pendingWriteCallIds: unique(input.pendingWriteCallIds),
   }
   return { checkpoint, issues: checkpointIssues(checkpoint) }
 }
 
-function completedCases(events: readonly ToolCallEvent[], paired: ReadonlySet<string>): string[] {
+function pairedCases(events: readonly ToolCallEvent[], paired: ReadonlySet<string>): string[] {
   const order: string[] = []
   const callIdsByCase = new Map<string, string[]>()
   for (const event of events) {
@@ -144,9 +156,14 @@ export function checkpointFromEvents(input: CheckpointFromEventsInput): {
     phase: input.phase,
     at: input.at,
     ...(lastEvent === undefined ? {} : { lastCallId: lastEvent.callId }),
-    completedCaseIds: completedCases(
+    pairedCallIds: pairs.map((pair) => pair.callId),
+    pairedCaseIds: pairedCases(
       input.events,
       new Set(pairs.map((pair) => pair.callId)),
+    ),
+    pendingCallIds: unpaired,
+    failedCallIds: input.events.flatMap((event) =>
+      event.type === 'tool.call.finished' && event.status !== 'ok' ? [event.callId] : [],
     ),
     pendingWriteCallIds: writeCallIds(input.events, unpaired, input.writeTools),
   })
