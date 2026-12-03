@@ -20,6 +20,7 @@ import type { SchemaIssue } from '../domain/schema.js'
  *
  * 已有 `manifest.json` 只读不写：同一输入复用，漂移返回差异字段由调用方
  * 新开 run。所有接受 runId 的入口先做范围校验，不拼出 `runs/` 之外的路径。
+ * 事件读取区分可信事件、坏行与越界事件；坏尾之后的查证事件写到独立文件。
  */
 export interface RunStoreOptions {
   /** 产物根目录，通常是 `<项目工作区>/runs`。 */
@@ -32,17 +33,46 @@ export interface RunPaths {
   readonly manifest: string
   readonly events: string
   readonly checkpoint: string
+  readonly recoveredEvents: string
   readonly sessions: string
   readonly evidence: string
   readonly candidates: string
   readonly results: string
 }
 
-/** 读回事件的结果：末行不完整时标记出来，已写完的事件照常返回。 */
+/** 事件文件来源：主日志或坏尾之后另存的查证日志。 */
+export type EventFile = 'events' | 'recovered-events'
+
+/** 一行无法解析或不是调用事件时保留的原文，读取不改写文件。 */
+export interface DamagedEventLine {
+  readonly file: EventFile
+  /** 文件内行号，从 1 开始。 */
+  readonly line: number
+  readonly content: string
+}
+
+/** 形状有效但 runId 不符的事件：不作本 run 的可信记录，单独列出。 */
+export interface OutOfScopeEvent {
+  readonly file: EventFile
+  readonly line: number
+  readonly event: ToolCallEvent
+}
+
+/**
+ * 读回事件的结果：可信事件、可信前缀长度与损坏标记分开给出。
+ *
+ * `events` 只含有效且 runId 匹配的事件（先主日志、后恢复日志）；
+ * `trustedPrefixCount` 是主日志里第一个坏行之前的事件条数。坏行原文保留在
+ * `damagedLines`，恢复日志里的查证事件单列，都不会被前面的坏行挡住。
+ */
 export interface EventReadResult {
   readonly status: 'ok' | 'invalid-run-id'
   readonly issue?: RunIdIssue
   readonly events: readonly ToolCallEvent[]
+  readonly recoveredEvents: readonly ToolCallEvent[]
+  readonly trustedPrefixCount: number
+  readonly damagedLines: readonly DamagedEventLine[]
+  readonly outOfScopeEvents: readonly OutOfScopeEvent[]
   readonly incompleteLine: boolean
 }
 
@@ -73,7 +103,12 @@ export type OpenRunResult =
 
 /** 追加事件的结果；拒绝时不写盘，也不创建目录。 */
 export type AppendEventResult =
-  | { readonly status: 'appended'; readonly paths: RunPaths }
+  | {
+      readonly status: 'appended'
+      readonly file: EventFile
+      readonly paths: RunPaths
+    }
+  | { readonly status: 'damaged-tail'; readonly file: EventFile }
   | { readonly status: 'manifest-missing'; readonly runId: string }
   | { readonly status: 'manifest-invalid'; readonly issues: readonly SchemaIssue[] }
   | { readonly status: 'invalid-run-id'; readonly runId: string; readonly issue: RunIdIssue }
@@ -81,6 +116,7 @@ export type AppendEventResult =
 export interface RunStore {
   /** 建立或打开 run：已有 manifest 只读核对，不覆盖。 */
   openRun(manifest: RunManifest): OpenRunResult
+  /** 追加一条事件；坏尾之后转到独立的恢复日志。 */
   appendEvent(event: ToolCallEvent): AppendEventResult
   readEvents(runId: string): EventReadResult
   readManifest(runId: string): RunManifestReadResult
@@ -88,6 +124,8 @@ export interface RunStore {
 
 /** run 目录里固定存在的子目录；证据、候选与结果沿用已有布局。 */
 const RUN_SUBDIRECTORIES = ['sessions', 'evidence', 'candidates', 'results'] as const
+
+const NL = String.fromCharCode(10)
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -120,6 +158,7 @@ function runPaths(runsRoot: string, runId: string): RunPaths {
     manifest: path.join(runDir, 'manifest.json'),
     events: path.join(runDir, 'events.jsonl'),
     checkpoint: path.join(runDir, 'checkpoint.json'),
+    recoveredEvents: path.join(runDir, 'events.recovered.jsonl'),
     sessions: path.join(runDir, 'sessions'),
     evidence: path.join(runDir, 'evidence'),
     candidates: path.join(runDir, 'candidates'),
@@ -169,6 +208,59 @@ function ensureLayout(paths: RunPaths): void {
   }
 }
 
+interface ScanResult {
+  readonly events: ToolCallEvent[]
+  readonly outOfScope: OutOfScopeEvent[]
+  readonly damaged: DamagedEventLine[]
+  readonly trustedPrefixCount: number
+  readonly incompleteLine: boolean
+}
+
+/**
+ * 逐行扫描一个事件文件。坏行只记录原样，不抛错也不改写；
+ * runId 不符的事件被剔除并单独列出，不混入可信事件。
+ */
+function scanEvents(content: string | undefined, file: EventFile, runId: string): ScanResult {
+  const result = {
+    events: [] as ToolCallEvent[],
+    outOfScope: [] as OutOfScopeEvent[],
+    damaged: [] as DamagedEventLine[],
+    trustedPrefixCount: 0,
+    incompleteLine: false,
+  }
+  if (content === undefined || content === '') {
+    return result
+  }
+
+  const lines = content.split(NL)
+  const endsWithNewline = content.endsWith(NL)
+  // 结尾换行会留下一个空串；没有结尾换行时，末项才是未写完的一行。
+  const lastRecordIndex = endsWithNewline ? lines.length - 2 : lines.length - 1
+
+  for (const [index, line] of lines.entries()) {
+    if (endsWithNewline && index === lines.length - 1) break
+    const lineNumber = index + 1
+    const torn = index === lastRecordIndex && !endsWithNewline
+    const event = torn || line === '' ? undefined : parseEventLine(line)
+    if (event === undefined) {
+      result.damaged.push({ file, line: lineNumber, content: line })
+      continue
+    }
+    if (event.runId !== runId) {
+      result.outOfScope.push({ file, line: lineNumber, event })
+      continue
+    }
+    result.events.push(event)
+    // 第一个坏行之前的有效事件数即可信前缀长度。
+    if (result.damaged.length === 0) {
+      result.trustedPrefixCount = result.events.length
+    }
+  }
+
+  result.incompleteLine = result.damaged.some((line) => line.line === lastRecordIndex + 1)
+  return result
+}
+
 export function createRunStore(options: RunStoreOptions): RunStore {
   const { runsRoot } = options
 
@@ -187,29 +279,31 @@ export function createRunStore(options: RunStoreOptions): RunStore {
   function readEvents(runId: string): EventReadResult {
     const issue = runIdIssue(runId)
     if (issue) {
-      return { status: 'invalid-run-id', issue, events: [], incompleteLine: false }
-    }
-    const content = readIfExists(runPaths(runsRoot, runId).events)
-    if (content === undefined) {
-      return { status: 'ok', events: [], incompleteLine: false }
+      return {
+        status: 'invalid-run-id',
+        issue,
+        events: [],
+        recoveredEvents: [],
+        trustedPrefixCount: 0,
+        damagedLines: [],
+        outOfScopeEvents: [],
+        incompleteLine: false,
+      }
     }
 
-    const events: ToolCallEvent[] = []
-    const lines = content.split('\n')
-    for (const [index, line] of lines.entries()) {
-      if (line === '') continue
-      // 完整事件总以换行结束；末行没有换行说明这次追加没写完。
-      if (index === lines.length - 1) {
-        return { status: 'ok', events, incompleteLine: true }
-      }
-      const event = parseEventLine(line)
-      if (event === undefined) {
-        // 坏行只可能来自中断的追加，它之后的内容一律不信任。
-        return { status: 'ok', events, incompleteLine: true }
-      }
-      events.push(event)
+    const paths = runPaths(runsRoot, runId)
+    const main = scanEvents(readIfExists(paths.events), 'events', runId)
+    const recovered = scanEvents(readIfExists(paths.recoveredEvents), 'recovered-events', runId)
+    return {
+      status: 'ok',
+      // 主日志在前、恢复日志在后，各自保持文件顺序。
+      events: [...main.events, ...recovered.events],
+      recoveredEvents: recovered.events,
+      trustedPrefixCount: main.trustedPrefixCount,
+      damagedLines: [...main.damaged, ...recovered.damaged],
+      outOfScopeEvents: [...main.outOfScope, ...recovered.outOfScope],
+      incompleteLine: main.incompleteLine || recovered.incompleteLine,
     }
-    return { status: 'ok', events, incompleteLine: false }
   }
 
   return {
@@ -239,12 +333,7 @@ export function createRunStore(options: RunStoreOptions): RunStore {
       if (recorded.status === 'ok') {
         const differences = compareManifestInputs(recorded.manifest, manifest)
         if (differences.length > 0) {
-          return {
-            status: 'input-changed',
-            paths,
-            manifest: recorded.manifest,
-            differences,
-          }
+          return { status: 'input-changed', paths, manifest: recorded.manifest, differences }
         }
         // 同一输入：只补建缺失的目录与空事件文件，manifest 不重写。
         ensureLayout(paths)
@@ -252,7 +341,7 @@ export function createRunStore(options: RunStoreOptions): RunStore {
       }
 
       ensureLayout(paths)
-      writeFileSync(paths.manifest, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+      writeFileSync(paths.manifest, `${JSON.stringify(manifest, null, 2)}${NL}`, 'utf8')
       return { status: 'created', paths, manifest }
     },
 
@@ -275,8 +364,17 @@ export function createRunStore(options: RunStoreOptions): RunStore {
       }
 
       const paths = runPaths(runsRoot, String(runId))
-      appendFileSync(paths.events, `${JSON.stringify(event)}\n`, 'utf8')
-      return { status: 'appended', paths }
+      const main = readIfExists(paths.events) ?? ''
+      // 主日志末尾没有换行说明上次追加中断：不改写它，新的查证事件另存。
+      const file: EventFile = main === '' || main.endsWith(NL) ? 'events' : 'recovered-events'
+      const target = file === 'events' ? paths.events : paths.recoveredEvents
+      const existing = file === 'events' ? main : readIfExists(target) ?? ''
+      // 目标文件末尾也缺换行时，再追加会粘在坏行后面；只报告，不改写已有内容。
+      if (existing !== '' && !existing.endsWith(NL)) {
+        return { status: 'damaged-tail', file }
+      }
+      appendFileSync(target, `${JSON.stringify(event)}${NL}`, 'utf8')
+      return { status: 'appended', file, paths }
     },
 
     readEvents,

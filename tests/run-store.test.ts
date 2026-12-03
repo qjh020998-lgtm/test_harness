@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -152,6 +152,10 @@ describe('run 目录与 manifest', () => {
     expect(store.readEvents('run-missing')).toEqual({
       status: 'ok',
       events: [],
+      recoveredEvents: [],
+      trustedPrefixCount: 0,
+      damagedLines: [],
+      outOfScopeEvents: [],
       incompleteLine: false,
     })
     expect(await readdir(workspace)).toEqual([])
@@ -196,7 +200,15 @@ describe('事件落盘与读回', () => {
     }
 
     expect(readLines(await readFile(paths.events, 'utf8'))).toHaveLength(4)
-    expect(store.readEvents(RUN_ID)).toEqual({ status: 'ok', events: written, incompleteLine: false })
+    expect(store.readEvents(RUN_ID)).toEqual({
+      status: 'ok',
+      events: written,
+      recoveredEvents: [],
+      trustedPrefixCount: written.length,
+      damagedLines: [],
+      outOfScopeEvents: [],
+      incompleteLine: false,
+    })
   })
 
   it('读回事件与 pairCallEvents 的配对结果一致，含一次失败调用', async () => {
@@ -282,7 +294,15 @@ describe('离线执行与 run 目录串联', () => {
     ])
     expect(received.map((event) => event.callId)).toEqual([result.callId, result.callId])
     expect(runtime.events.events()).toEqual(received)
-    expect(store.readEvents(RUN_ID)).toEqual({ status: 'ok', events: received, incompleteLine: false })
+    expect(store.readEvents(RUN_ID)).toEqual({
+      status: 'ok',
+      events: received,
+      recoveredEvents: [],
+      trustedPrefixCount: received.length,
+      damagedLines: [],
+      outOfScopeEvents: [],
+      incompleteLine: false,
+    })
     expect(readCheckpoint(paths.checkpoint)).toMatchObject({
       runId: RUN_ID,
       sessionId: SESSION_ID,
@@ -301,27 +321,42 @@ function linesOf(lines: readonly string[]): string {
 }
 
 describe('不完整的事件文件', () => {
-  it('中间出现坏行时停在它之前并标记 incompleteLine', async () => {
+  it('中间出现坏行时保留坏行，其后的完整事件仍可读', async () => {
     const paths = openRun()
     const first = started('call-1', 'changes.diff', 'case-1')
+    const second = finished('call-2', 'changes.diff', 'case-1')
     await writeFile(
       paths.events,
       linesOf([
         JSON.stringify(first),
         '{"type":"tool.call.finished"',
-        JSON.stringify(finished('call-2', 'changes.diff', 'case-1')),
+        JSON.stringify(second),
       ]),
       'utf8',
     )
 
-    expect(store.readEvents(RUN_ID)).toEqual({ status: 'ok', events: [first], incompleteLine: true })
+    const read = store.readEvents(RUN_ID)
+    expect(read.events).toEqual([first, second])
+    expect(read.trustedPrefixCount).toBe(1)
+    expect(read.damagedLines).toEqual([
+      { file: 'events', line: 2, content: '{"type":"tool.call.finished"' },
+    ])
+    expect(read.incompleteLine).toBe(false)
+    // 配对仍按 callId：call-1 缺结束、call-2 缺开始，都是未配对证据。
+    expect(pairCallEvents(read.events).unpaired).toEqual(['call-1', 'call-2'])
   })
 
-  it('合法 JSON 但不是调用事件时同样按未完成处理', async () => {
+  it('合法 JSON 但不是调用事件时按坏行处理', async () => {
     const paths = openRun()
     await writeFile(paths.events, linesOf(['{"note":"half written"}']), 'utf8')
 
-    expect(store.readEvents(RUN_ID)).toEqual({ status: 'ok', events: [], incompleteLine: true })
+    const read = store.readEvents(RUN_ID)
+    expect(read.events).toEqual([])
+    expect(read.trustedPrefixCount).toBe(0)
+    expect(read.damagedLines).toEqual([
+      { file: 'events', line: 1, content: '{"note":"half written"}' },
+    ])
+    expect(read.incompleteLine).toBe(true)
   })
 
   it('末行没有换行符时视为未写完，已写完的事件照常返回', async () => {
@@ -333,7 +368,13 @@ describe('不完整的事件文件', () => {
       'utf8',
     )
 
-    expect(store.readEvents(RUN_ID)).toEqual({ status: 'ok', events: [complete], incompleteLine: true })
+    const read = store.readEvents(RUN_ID)
+    expect(read.events).toEqual([complete])
+    expect(read.trustedPrefixCount).toBe(1)
+    expect(read.damagedLines).toEqual([
+      { file: 'events', line: 2, content: '{"type":"tool.call.started"' },
+    ])
+    expect(read.incompleteLine).toBe(true)
   })
 })
 
@@ -444,5 +485,105 @@ describe('runId 与目录范围校验', () => {
 
     expect(result.status).toBe('manifest-missing')
     expect(await readdir(workspace)).toEqual([])
+  })
+})
+
+describe('坏尾、坏行与事件作用域', () => {
+  it('坏尾原样保留，之后的查证事件独立落盘并可读', async () => {
+    const paths = openRun()
+    store.appendEvent(started('call-1', 'changes.diff', 'case-1'))
+    const tornLine = '{"type":"tool.call.started","callId":"call-2"'
+    await appendFile(paths.events, tornLine, 'utf8')
+    const torn = await readFile(paths.events, 'utf8')
+
+    const appended = store.appendEvent(started('call-2', 'browser.snapshot', 'case-1'))
+    expect(appended.status).toBe('appended')
+    expect(appended.status === 'appended' ? appended.file : '').toBe('recovered-events')
+    expect(await readFile(paths.events, 'utf8')).toBe(torn)
+
+    const read = store.readEvents(RUN_ID)
+    expect(read.status).toBe('ok')
+    expect(read.events.map((event) => event.callId)).toEqual(['call-1', 'call-2'])
+    expect(read.recoveredEvents.map((event) => event.callId)).toEqual(['call-2'])
+    expect(read.trustedPrefixCount).toBe(1)
+    expect(read.incompleteLine).toBe(true)
+    expect(read.damagedLines).toEqual([{ file: 'events', line: 2, content: tornLine }])
+    expect(read.outOfScopeEvents).toEqual([])
+  })
+
+  it('中间坏行不挡住其后的有效事件，坏行原文保留', async () => {
+    const paths = openRun()
+    const first = started('call-1', 'changes.diff', 'case-1')
+    await writeFile(
+      paths.events,
+      linesOf([
+        JSON.stringify(first),
+        '{"note":"half written"}',
+        JSON.stringify(started('call-2', 'changes.diff', 'case-1')),
+      ]),
+      'utf8',
+    )
+
+    const read = store.readEvents(RUN_ID)
+    expect(read.events.map((event) => event.callId)).toEqual(['call-1', 'call-2'])
+    expect(read.trustedPrefixCount).toBe(1)
+    expect(read.damagedLines).toEqual([
+      { file: 'events', line: 2, content: '{"note":"half written"}' },
+    ])
+    expect(read.incompleteLine).toBe(false)
+    expect(read.recoveredEvents).toEqual([])
+  })
+
+  it('runId 不一致的事件不作本 run 可信记录，单独列出', async () => {
+    const paths = openRun()
+    const foreign = { ...started('call-9', 'changes.diff', 'case-9'), runId: 'run-other' }
+    await writeFile(
+      paths.events,
+      linesOf([JSON.stringify(started('call-1', 'changes.diff', 'case-1')), JSON.stringify(foreign)]),
+      'utf8',
+    )
+
+    const read = store.readEvents(RUN_ID)
+    expect(read.status).toBe('ok')
+    expect(read.events.map((event) => event.callId)).toEqual(['call-1'])
+    expect(read.outOfScopeEvents).toEqual([{ file: 'events', line: 2, event: foreign }])
+    expect(read.damagedLines).toEqual([])
+    expect(read.incompleteLine).toBe(false)
+  })
+
+  it('恢复文件里的坏行同样保留，并标出来源文件', async () => {
+    const paths = openRun()
+    await appendFile(paths.events, '{"type":', 'utf8')
+    const appended = store.appendEvent(started('call-2', 'browser.snapshot'))
+    const recovered = appended.status === 'appended' ? appended.paths.recoveredEvents : ''
+    await appendFile(recovered, '{oops', 'utf8')
+
+    const read = store.readEvents(RUN_ID)
+    expect(read.recoveredEvents.map((event) => event.callId)).toEqual(['call-2'])
+    expect(read.damagedLines).toEqual([
+      { file: 'events', line: 1, content: '{"type":' },
+      { file: 'recovered-events', line: 2, content: '{oops' },
+    ])
+    expect(read.incompleteLine).toBe(true)
+  })
+
+  it('恢复文件末尾也不完整时拒绝继续追加', async () => {
+    const paths = openRun()
+    await appendFile(paths.events, '{"type":', 'utf8')
+    const first = store.appendEvent(started('call-2', 'browser.snapshot'))
+    const recovered = first.status === 'appended' ? first.paths.recoveredEvents : ''
+    await appendFile(recovered, '{"type":', 'utf8')
+
+    expect(store.appendEvent(started('call-3', 'browser.snapshot')).status).toBe('damaged-tail')
+  })
+
+  it('manifest 损坏时拒绝追加事件', async () => {
+    const paths = openRun()
+    await writeFile(paths.manifest, '{ "runId": ', 'utf8')
+
+    const result = store.appendEvent(started('call-1', 'changes.diff'))
+
+    expect(result.status).toBe('manifest-invalid')
+    expect(await readFile(paths.events, 'utf8')).toBe('')
   })
 })
