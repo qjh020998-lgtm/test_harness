@@ -82,6 +82,7 @@ describe('检查点构造', () => {
       pairedCaseIds: ['case-1', 'case-2', 'case-1'],
       pendingCallIds: ['call-2', 'call-2'],
       failedCallIds: ['call-4', 'call-4'],
+      cancelledCallIds: ['call-4'],
       pendingWriteCallIds: ['call-3', 'call-3'],
     })
 
@@ -98,6 +99,7 @@ describe('检查点构造', () => {
       pairedCaseIds: ['case-1', 'case-2'],
       pendingCallIds: ['call-2'],
       failedCallIds: ['call-4'],
+      cancelledCallIds: ['call-4'],
       pendingWriteCallIds: ['call-3'],
     })
   })
@@ -112,6 +114,7 @@ describe('检查点构造', () => {
       pairedCaseIds: [],
       pendingCallIds: [],
       failedCallIds: [],
+      cancelledCallIds: [],
       pendingWriteCallIds: [],
     })
 
@@ -125,6 +128,7 @@ describe('检查点构造', () => {
       'pairedCaseIds',
       'pendingCallIds',
       'failedCallIds',
+      'cancelledCallIds',
       'pendingWriteCallIds',
     ])
   })
@@ -139,6 +143,7 @@ describe('检查点构造', () => {
       pairedCaseIds: [],
       pendingCallIds: [],
       failedCallIds: [],
+      cancelledCallIds: [],
       pendingWriteCallIds: [],
     })
 
@@ -161,6 +166,7 @@ describe('检查点写入与读回', () => {
       pairedCaseIds: [],
       pendingCallIds: [],
       failedCallIds: [],
+      cancelledCallIds: [],
       pendingWriteCallIds: [],
     }).checkpoint
     const second = createCheckpoint({
@@ -174,21 +180,31 @@ describe('检查点写入与读回', () => {
       pairedCaseIds: ['case-1'],
       pendingCallIds: [],
       failedCallIds: [],
+      cancelledCallIds: [],
       pendingWriteCallIds: ['call-2'],
     }).checkpoint
 
     writeCheckpoint(checkpointFile, first)
     writeCheckpoint(checkpointFile, second)
 
-    expect(readCheckpoint(checkpointFile)).toEqual(second)
+    expect(readCheckpoint(checkpointFile, { runId: RUN_ID, sessionId: SESSION_ID })).toEqual({
+      status: 'ok',
+      checkpoint: second,
+    })
     expect(JSON.parse(await readFile(checkpointFile, 'utf8'))).toEqual(second)
   })
 
-  it('文件缺失或内容损坏时读回 undefined 而不是抛错', async () => {
-    expect(readCheckpoint(path.join(workspace, 'missing.json'))).toBeUndefined()
+  it('文件缺失或内容损坏时返回 missing / invalid 而不是抛错', async () => {
+    expect(readCheckpoint(path.join(workspace, 'missing.json'), { runId: RUN_ID })).toEqual({
+      status: 'missing',
+    })
 
     await writeFile(checkpointFile, '{"runId": ', 'utf8')
-    expect(readCheckpoint(checkpointFile)).toBeUndefined()
+    const result = readCheckpoint(checkpointFile, { runId: RUN_ID })
+    expect(result.status).toBe('invalid')
+    expect(result.status === 'invalid' ? result.issues : []).toEqual([
+      { path: '$', message: 'checkpoint.json is not valid JSON' },
+    ])
   })
 
   it('中断后不再写结束事件时，最后一个检查点仍可读出', async () => {
@@ -203,11 +219,14 @@ describe('检查点写入与读回', () => {
       pairedCaseIds: [],
       pendingCallIds: ['call-2'],
       failedCallIds: [],
+      cancelledCallIds: [],
       pendingWriteCallIds: ['call-2'],
     }).checkpoint
     writeCheckpoint(checkpointFile, interrupted)
 
-    expect(readCheckpoint(checkpointFile)).toMatchObject({
+    const read = readCheckpoint(checkpointFile, { runId: RUN_ID, sessionId: SESSION_ID })
+    expect(read.status).toBe('ok')
+    expect(read.status === 'ok' ? read.checkpoint : undefined).toMatchObject({
       lastCallId: 'call-2',
       pendingWriteCallIds: ['call-2'],
     })
@@ -274,6 +293,7 @@ describe('从事件重算检查点', () => {
       pairedCaseIds: [],
       pendingCallIds: [],
       failedCallIds: [],
+      cancelledCallIds: [],
       pendingWriteCallIds: [],
     })
     expect('lastCallId' in checkpoint).toBe(false)
@@ -295,7 +315,10 @@ describe('从事件重算检查点', () => {
 
     writeCheckpoint(checkpointFile, checkpoint)
 
-    expect(readCheckpoint(checkpointFile)).toEqual(checkpoint)
+    expect(readCheckpoint(checkpointFile, { runId: RUN_ID, sessionId: SESSION_ID })).toEqual({
+      status: 'ok',
+      checkpoint,
+    })
   })
 })
 
@@ -398,7 +421,12 @@ describe('中断演练', () => {
       'call-3',
     ])
 
-    const checkpoint = readCheckpoint(paths.checkpoint)
+    const readCheckpointResult = readCheckpoint(paths.checkpoint, {
+      runId: RUN_ID,
+      sessionId: SESSION_ID,
+    })
+    expect(readCheckpointResult.status).toBe('ok')
+    const checkpoint = readCheckpointResult.status === 'ok' ? readCheckpointResult.checkpoint : undefined
     expect(checkpoint).toMatchObject({
       runId: RUN_ID,
       sessionId: SESSION_ID,
@@ -417,5 +445,103 @@ describe('中断演练', () => {
       (caseId) => !(checkpoint?.pairedCaseIds ?? []).includes(caseId),
     )
     expect(unfinished).toEqual(['case-2'])
+  })
+})
+
+describe('检查点读取校验', () => {
+  function valid(): ReturnType<typeof createCheckpoint>['checkpoint'] {
+    return createCheckpoint({
+      runId: RUN_ID,
+      sessionId: SESSION_ID,
+      caseId: 'case-1',
+      phase: 'explore',
+      at: FIXED_NOW,
+      lastCallId: 'call-1',
+      pairedCallIds: ['call-1'],
+      pairedCaseIds: ['case-1'],
+      pendingCallIds: [],
+      failedCallIds: [],
+      cancelledCallIds: [],
+      pendingWriteCallIds: [],
+    }).checkpoint
+  }
+
+  it('形状无效的 {} 不被当成有效检查点', async () => {
+    await writeFile(checkpointFile, '{}', 'utf8')
+
+    const result = readCheckpoint(checkpointFile, { runId: RUN_ID, sessionId: SESSION_ID })
+
+    expect(result.status).toBe('invalid')
+    expect(result.status === 'invalid' ? result.issues : []).toEqual([
+      { path: '$.version', message: 'missing required property "version"' },
+      { path: '$.runId', message: 'missing required property "runId"' },
+      { path: '$.sessionId', message: 'missing required property "sessionId"' },
+      { path: '$.phase', message: 'missing required property "phase"' },
+      { path: '$.at', message: 'missing required property "at"' },
+      { path: '$.pairedCallIds', message: 'missing required property "pairedCallIds"' },
+      { path: '$.pairedCaseIds', message: 'missing required property "pairedCaseIds"' },
+      { path: '$.pendingCallIds', message: 'missing required property "pendingCallIds"' },
+      { path: '$.failedCallIds', message: 'missing required property "failedCallIds"' },
+      { path: '$.cancelledCallIds', message: 'missing required property "cancelledCallIds"' },
+      {
+        path: '$.pendingWriteCallIds',
+        message: 'missing required property "pendingWriteCallIds"',
+      },
+    ])
+  })
+
+  it('版本不符时拒绝为 invalid', async () => {
+    await writeFile(
+      checkpointFile,
+      JSON.stringify({ ...valid(), version: '0' }),
+      'utf8',
+    )
+
+    const result = readCheckpoint(checkpointFile, { runId: RUN_ID, sessionId: SESSION_ID })
+
+    expect(result.status).toBe('invalid')
+    expect(result.status === 'invalid' ? result.issues : []).toEqual([
+      { path: '$.version', message: `expected one of: ${CHECKPOINT_VERSION}` },
+    ])
+  })
+
+  it('runId 或 sessionId 与 scope 不符时拒绝为 out-of-scope', async () => {
+    const other = { ...valid(), runId: 'run-other' }
+    await writeFile(checkpointFile, JSON.stringify(other), 'utf8')
+
+    const wrongRun = readCheckpoint(checkpointFile, { runId: RUN_ID, sessionId: SESSION_ID })
+    expect(wrongRun.status).toBe('out-of-scope')
+    expect(wrongRun.status === 'out-of-scope' ? wrongRun.issues : []).toEqual([
+      { path: '$.runId', message: `checkpoint belongs to "run-other", expected "${RUN_ID}"` },
+    ])
+
+    const wrongSession = { ...valid(), sessionId: 'session-other' }
+    await writeFile(checkpointFile, JSON.stringify(wrongSession), 'utf8')
+    const result = readCheckpoint(checkpointFile, { runId: RUN_ID, sessionId: SESSION_ID })
+    expect(result.status).toBe('out-of-scope')
+    expect(result.status === 'out-of-scope' ? result.issues : []).toEqual([
+      {
+        path: '$.sessionId',
+        message: `checkpoint belongs to "session-other", expected "${SESSION_ID}"`,
+      },
+    ])
+  })
+
+  it('文件缺失返回 missing，损坏 JSON 返回 invalid', async () => {
+    expect(readCheckpoint(path.join(workspace, 'missing.json'), { runId: RUN_ID }).status).toBe(
+      'missing',
+    )
+
+    await writeFile(checkpointFile, '{"runId": ', 'utf8')
+    expect(readCheckpoint(checkpointFile, { runId: RUN_ID }).status).toBe('invalid')
+  })
+
+  it('scope 一致时返回 ok 与读回的检查点', async () => {
+    writeCheckpoint(checkpointFile, valid())
+
+    expect(readCheckpoint(checkpointFile, { runId: RUN_ID, sessionId: SESSION_ID })).toEqual({
+      status: 'ok',
+      checkpoint: valid(),
+    })
   })
 })

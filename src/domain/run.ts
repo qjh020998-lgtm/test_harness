@@ -370,6 +370,8 @@ export interface Checkpoint {
   readonly pendingCallIds: readonly string[]
   /** 结束在 `ok` 之外（失败或取消）的 callId。 */
   readonly failedCallIds: readonly string[]
+  /** 结束在取消路径（`CANCELLED`）的 callId。 */
+  readonly cancelledCallIds: readonly string[]
   /** 写调用里未配对或结束非 `ok` 的 callId，恢复时先查证。 */
   readonly pendingWriteCallIds: readonly string[]
 }

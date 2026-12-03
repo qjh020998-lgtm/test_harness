@@ -29,6 +29,7 @@ const CHECKPOINT_SCHEMA: Schema = {
     pairedCaseIds: { type: 'array', items: { type: 'string' } },
     pendingCallIds: { type: 'array', items: { type: 'string' } },
     failedCallIds: { type: 'array', items: { type: 'string' } },
+    cancelledCallIds: { type: 'array', items: { type: 'string' } },
     pendingWriteCallIds: { type: 'array', items: { type: 'string' } },
   },
   required: [
@@ -41,6 +42,7 @@ const CHECKPOINT_SCHEMA: Schema = {
     'pairedCaseIds',
     'pendingCallIds',
     'failedCallIds',
+    'cancelledCallIds',
     'pendingWriteCallIds',
   ],
 }
@@ -57,6 +59,7 @@ export interface CheckpointInput {
   readonly pairedCaseIds: readonly string[]
   readonly pendingCallIds: readonly string[]
   readonly failedCallIds: readonly string[]
+  readonly cancelledCallIds: readonly string[]
   readonly pendingWriteCallIds: readonly string[]
 }
 
@@ -85,7 +88,7 @@ export function checkpointIssues(checkpoint: Checkpoint): readonly SchemaIssue[]
     ['$.runId', checkpoint.runId],
     ['$.sessionId', checkpoint.sessionId],
   ] as const) {
-    if (value.trim() === '') {
+    if (typeof value === 'string' && value.trim() === '') {
       issues.push({ path, message: 'must not be empty' })
     }
   }
@@ -109,6 +112,7 @@ export function createCheckpoint(input: CheckpointInput): {
     pairedCaseIds: unique(input.pairedCaseIds),
     pendingCallIds: unique(input.pendingCallIds),
     failedCallIds: unique(input.failedCallIds),
+    cancelledCallIds: unique(input.cancelledCallIds),
     pendingWriteCallIds: unique(input.pendingWriteCallIds),
   }
   return { checkpoint, issues: checkpointIssues(checkpoint) }
@@ -165,6 +169,9 @@ export function checkpointFromEvents(input: CheckpointFromEventsInput): {
     failedCallIds: input.events.flatMap((event) =>
       event.type === 'tool.call.finished' && event.status !== 'ok' ? [event.callId] : [],
     ),
+    cancelledCallIds: input.events.flatMap((event) =>
+      event.type === 'tool.call.finished' && event.errorCode === 'CANCELLED' ? [event.callId] : [],
+    ),
     pendingWriteCallIds: writeCallIds(input.events, unpaired, input.writeTools),
   })
 }
@@ -174,11 +181,95 @@ export function writeCheckpoint(file: string, checkpoint: Checkpoint): void {
   writeFileSync(file, `${JSON.stringify(checkpoint, null, 2)}\n`, 'utf8')
 }
 
-/** 读回最后一条检查点；文件缺失或损坏时返回 `undefined`。 */
-export function readCheckpoint(file: string): Checkpoint | undefined {
+/** 检查点的作用域：至少核对 runId，可再核对 sessionId。 */
+export interface CheckpointScope {
+  readonly runId: string
+  readonly sessionId?: string
+}
+
+/**
+ * 读回检查点的结果：正常、缺失、形状／版本不合法与作用域不符。
+ *
+ * 只有 `ok` 才能当作定位提示；其余状态都要回退到可信事件与明确业务意图。
+ */
+export type CheckpointReadResult =
+  | { readonly status: 'ok'; readonly checkpoint: Checkpoint }
+  | { readonly status: 'missing' }
+  | { readonly status: 'invalid'; readonly issues: readonly SchemaIssue[] }
+  | {
+      readonly status: 'out-of-scope'
+      readonly checkpoint: Checkpoint
+      readonly issues: readonly SchemaIssue[]
+    }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function readIfExists(file: string): string | undefined {
   try {
-    return JSON.parse(readFileSync(file, 'utf8')) as Checkpoint
-  } catch {
-    return undefined
+    return readFileSync(file, 'utf8')
+  } catch (cause) {
+    if (isRecord(cause) && cause.code === 'ENOENT') return undefined
+    throw cause
   }
+}
+
+function scopeIssues(checkpoint: Checkpoint, scope: CheckpointScope): SchemaIssue[] {
+  const issues: SchemaIssue[] = []
+  if (checkpoint.runId !== scope.runId) {
+    issues.push({
+      path: '$.runId',
+      message: `checkpoint belongs to "${checkpoint.runId}", expected "${scope.runId}"`,
+    })
+  }
+  if (scope.sessionId !== undefined && checkpoint.sessionId !== scope.sessionId) {
+    issues.push({
+      path: '$.sessionId',
+      message: `checkpoint belongs to "${checkpoint.sessionId}", expected "${scope.sessionId}"`,
+    })
+  }
+  return issues
+}
+
+/**
+ * 读回最后一条检查点并校验形状、版本与作用域。
+ *
+ * 文件缺失、JSON 损坏、`{}` 之类的空壳、版本不符与 runId／sessionId 不符
+ * 都返回明确结果，不把坏检查点当成有效状态。
+ */
+export function readCheckpoint(file: string, scope?: CheckpointScope): CheckpointReadResult {
+  const content = readIfExists(file)
+  if (content === undefined) {
+    return { status: 'missing' }
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(content)
+  } catch {
+    return {
+      status: 'invalid',
+      issues: [{ path: '$', message: 'checkpoint.json is not valid JSON' }],
+    }
+  }
+
+  if (!isRecord(parsed)) {
+    return { status: 'invalid', issues: [{ path: '$', message: 'expected object' }] }
+  }
+
+  const checkpoint = parsed as unknown as Checkpoint
+  const issues = checkpointIssues(checkpoint)
+  if (issues.length > 0) {
+    return { status: 'invalid', issues }
+  }
+
+  if (scope) {
+    const mismatched = scopeIssues(checkpoint, scope)
+    if (mismatched.length > 0) {
+      return { status: 'out-of-scope', checkpoint, issues: mismatched }
+    }
+  }
+
+  return { status: 'ok', checkpoint }
 }

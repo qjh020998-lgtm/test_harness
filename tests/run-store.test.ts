@@ -303,7 +303,9 @@ describe('离线执行与 run 目录串联', () => {
       outOfScopeEvents: [],
       incompleteLine: false,
     })
-    expect(readCheckpoint(paths.checkpoint)).toMatchObject({
+    const checkpoint = readCheckpoint(paths.checkpoint, { runId: RUN_ID, sessionId: SESSION_ID })
+    expect(checkpoint.status).toBe('ok')
+    expect(checkpoint.status === 'ok' ? checkpoint.checkpoint : undefined).toMatchObject({
       runId: RUN_ID,
       sessionId: SESSION_ID,
       caseId: 'case-1',
