@@ -118,7 +118,11 @@ export function createCheckpoint(input: CheckpointInput): {
   return { checkpoint, issues: checkpointIssues(checkpoint) }
 }
 
-function pairedCases(events: readonly ToolCallEvent[], paired: ReadonlySet<string>): string[] {
+function pairedCases(
+  events: readonly ToolCallEvent[],
+  paired: ReadonlySet<string>,
+  okCalls: ReadonlySet<string>,
+): string[] {
   const order: string[] = []
   const callIdsByCase = new Map<string, string[]>()
   for (const event of events) {
@@ -130,30 +134,62 @@ function pairedCases(events: readonly ToolCallEvent[], paired: ReadonlySet<strin
     callIdsByCase.set(caseId, callIds)
   }
 
+  // 只有全部调用都配对、且每次都以 `ok` 结束时，用例才在调用层算完成；
+  // 失败、取消与未知结束状态都不提升为完成。
   return order.filter((caseId) =>
-    (callIdsByCase.get(caseId) ?? []).every((callId) => paired.has(callId)),
+    (callIdsByCase.get(caseId) ?? []).every(
+      (callId) => paired.has(callId) && okCalls.has(callId),
+    ),
   )
 }
 
-function writeCallIds(
+function isOkFinish(event: ToolCallEvent): boolean {
+  return event.type === 'tool.call.finished' && event.status === 'ok' && event.errorCode === undefined
+}
+
+function finishErrorCode(event: ToolCallEvent): string | undefined {
+  return event.type === 'tool.call.finished' ? event.errorCode : undefined
+}
+
+function caseIdsInOrder(events: readonly ToolCallEvent[]): readonly string[] {
+  return unique(events.flatMap((event) => (event.caseId === undefined ? [] : [event.caseId])))
+}
+
+function pendingWriteCallIds(
   events: readonly ToolCallEvent[],
-  unpaired: readonly string[],
+  paired: ReadonlySet<string>,
+  okCalls: ReadonlySet<string>,
   writeTools: readonly string[],
 ): string[] {
-  return unpaired.filter((callId) =>
-    events.some((event) => event.callId === callId && writeTools.includes(event.tool)),
+  // 未配对或结束非 ok 的写调用都可能已经产生副作用，恢复时先查证。
+  return unique(events.map((event) => event.callId)).filter(
+    (callId) =>
+      events.some((event) => event.callId === callId && writeTools.includes(event.tool)) &&
+      (!paired.has(callId) || !okCalls.has(callId)),
   )
 }
 
-/** 从事件重算检查点：未配对的写调用即恢复时要先查证的副作用。 */
+/**
+ * 从可信事件重算检查点。
+ *
+ * runId 不符的事件被剔除并单独列出；`pairedCaseIds` 只表示调用层结论，
+ * 不代表业务用例通过。未确认的写调用即恢复时要先查证的副作用。
+ */
 export function checkpointFromEvents(input: CheckpointFromEventsInput): {
   readonly checkpoint: Checkpoint
   readonly issues: readonly SchemaIssue[]
+  readonly outOfScopeCallIds: readonly string[]
 } {
-  const { pairs, unpaired } = pairCallEvents(input.events)
-  const lastEvent = input.events.at(-1)
+  const trusted = input.events.filter((event) => event.runId === input.runId)
+  const outOfScopeCallIds = unique(
+    input.events.filter((event) => event.runId !== input.runId).map((event) => event.callId),
+  )
+  const { pairs, unpaired } = pairCallEvents(trusted)
+  const paired = new Set(pairs.map((pair) => pair.callId))
+  const okCalls = new Set(trusted.filter(isOkFinish).map((event) => event.callId))
+  const lastEvent = trusted.at(-1)
 
-  return createCheckpoint({
+  const created = createCheckpoint({
     runId: input.runId,
     sessionId: input.sessionId,
     ...(lastEvent?.caseId === undefined ? {} : { caseId: lastEvent.caseId }),
@@ -161,19 +197,20 @@ export function checkpointFromEvents(input: CheckpointFromEventsInput): {
     at: input.at,
     ...(lastEvent === undefined ? {} : { lastCallId: lastEvent.callId }),
     pairedCallIds: pairs.map((pair) => pair.callId),
-    pairedCaseIds: pairedCases(
-      input.events,
-      new Set(pairs.map((pair) => pair.callId)),
-    ),
+    pairedCaseIds: pairedCases(trusted, paired, okCalls),
     pendingCallIds: unpaired,
-    failedCallIds: input.events.flatMap((event) =>
-      event.type === 'tool.call.finished' && event.status !== 'ok' ? [event.callId] : [],
+    failedCallIds: unique(
+      trusted.flatMap((event) =>
+        event.type === 'tool.call.finished' && event.status !== 'ok' ? [event.callId] : [],
+      ),
     ),
-    cancelledCallIds: input.events.flatMap((event) =>
-      event.type === 'tool.call.finished' && event.errorCode === 'CANCELLED' ? [event.callId] : [],
+    cancelledCallIds: unique(
+      trusted.flatMap((event) => (finishErrorCode(event) === 'CANCELLED' ? [event.callId] : [])),
     ),
-    pendingWriteCallIds: writeCallIds(input.events, unpaired, input.writeTools),
+    pendingWriteCallIds: pendingWriteCallIds(trusted, paired, okCalls, input.writeTools),
   })
+
+  return { ...created, outOfScopeCallIds }
 }
 
 /** 覆盖写检查点；中断只会丢掉正在写的这一条，前一条仍可读。 */
@@ -272,4 +309,96 @@ export function readCheckpoint(file: string, scope?: CheckpointScope): Checkpoin
   }
 
   return { status: 'ok', checkpoint }
+}
+
+/** 恢复入口的输入：可信事件 + 明确业务意图 + 可选的检查点提示。 */
+export interface ResumeInput {
+  readonly runId: string
+  readonly sessionId: string
+  readonly phase: ToolPhase
+  readonly at: number
+  /** 已按作用域过滤的可信事件。 */
+  readonly events: readonly ToolCallEvent[]
+  readonly writeTools: readonly string[]
+  /** `readCheckpoint` 的结果；只有 `ok` 且不过期才作定位提示。 */
+  readonly checkpoint: CheckpointReadResult
+  /** 明确业务意图：业务断言与证据已确认的用例，不由事件配对推导。 */
+  readonly verifiedCaseIds: readonly string[]
+  /** 恢复打算继续处理的用例，用于列出未完成项。 */
+  readonly intendedCaseIds?: readonly string[]
+}
+
+/**
+ * 恢复状态：检查点只作定位提示，调用层与业务层分开给出。
+ *
+ * `recomputed.pairedCaseIds` 只表示调用都配对且以 `ok` 结束；
+ * `verifiedCaseIds` 只来自明确业务意图，`unfinishedCaseIds` 是其余待查证的用例。
+ */
+export interface ResumeState {
+  readonly hint: 'checkpoint' | 'recomputed'
+  readonly hintIssues: readonly SchemaIssue[]
+  readonly recomputed: Checkpoint
+  readonly outOfScopeCallIds: readonly string[]
+  readonly verifiedCaseIds: readonly string[]
+  readonly unfinishedCaseIds: readonly string[]
+}
+
+function hintIssues(checkpoint: CheckpointReadResult, events: readonly ToolCallEvent[]): SchemaIssue[] {
+  if (checkpoint.status === 'missing') {
+    return [{ path: '$', message: 'checkpoint is missing' }]
+  }
+  if (checkpoint.status !== 'ok') {
+    return [...checkpoint.issues]
+  }
+
+  const issues: SchemaIssue[] = []
+  const trustedCallIds = new Set(events.map((event) => event.callId))
+  const lastCallId = checkpoint.checkpoint.lastCallId
+  if (lastCallId !== undefined && !trustedCallIds.has(lastCallId)) {
+    issues.push({
+      path: '$.lastCallId',
+      message: 'checkpoint is stale relative to trusted events',
+    })
+  }
+  const lastEventAt = events.at(-1)?.at
+  if (lastEventAt !== undefined && checkpoint.checkpoint.at < lastEventAt) {
+    issues.push({
+      path: '$.at',
+      message: 'checkpoint is older than the last trusted event',
+    })
+  }
+  return issues
+}
+
+/**
+ * 从可信事件与明确业务意图得出恢复状态。
+ *
+ * 检查点缺失、损坏、越界或过期时回退到事件重算；无论检查点好坏，
+ * 都不会把调用配对当成业务完成，未知写仍列入待查证。
+ */
+export function resumeFromEvents(input: ResumeInput): ResumeState {
+  const { checkpoint: recomputed, outOfScopeCallIds } = checkpointFromEvents({
+    runId: input.runId,
+    sessionId: input.sessionId,
+    phase: input.phase,
+    at: input.at,
+    events: input.events,
+    writeTools: input.writeTools,
+  })
+
+  const issues = hintIssues(input.checkpoint, input.events)
+  const verifiedCaseIds = unique(input.verifiedCaseIds)
+  const unfinishedCaseIds = unique([
+    ...caseIdsInOrder(input.events.filter((event) => event.runId === input.runId)),
+    ...(input.intendedCaseIds ?? []),
+  ]).filter((caseId) => !verifiedCaseIds.includes(caseId))
+
+  return {
+    hint: issues.length === 0 ? 'checkpoint' : 'recomputed',
+    hintIssues: issues,
+    recomputed,
+    outOfScopeCallIds,
+    verifiedCaseIds,
+    unfinishedCaseIds,
+  }
 }

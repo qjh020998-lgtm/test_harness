@@ -8,7 +8,10 @@ import {
   checkpointFromEvents,
   createCheckpoint,
   readCheckpoint,
+  resumeFromEvents,
   writeCheckpoint,
+  type CheckpointReadResult,
+  type ResumeState,
 } from '../src/harness/checkpoint.js'
 import type {
   ToolCallEvent,
@@ -17,7 +20,7 @@ import type {
 } from '../src/domain/events.js'
 import type { ToolPhase } from '../src/domain/tool.js'
 import type { RunContext } from '../src/domain/context.js'
-import { createRunManifest } from '../src/domain/run.js'
+import { createRunManifest, type Checkpoint } from '../src/domain/run.js'
 import { pairCallEvents } from '../src/harness/event-log.js'
 import { createOfflineRuntime } from '../src/harness/offline-runtime.js'
 import { createRunStore, type RunPaths } from '../src/harness/run-store.js'
@@ -433,18 +436,21 @@ describe('中断演练', () => {
       caseId: 'case-2',
       phase: 'explore',
       lastCallId: 'call-3',
-      pairedCaseIds: ['case-1'],
+      // call-2 结束在 INVALID_PARAMS：调用配对，但 case-1 不算调用层完成。
+      pairedCaseIds: [],
+      failedCallIds: ['call-2'],
+      cancelledCallIds: [],
       pendingWriteCallIds: ['call-3'],
     })
 
-    // 未完成用例 = 出现过但未全部配对的 caseId。
+    // 未完成用例 = 出现过、但没有在调用层以 ok 全部结束的 caseId。
     const pairing = pairCallEvents(read.events)
     expect(pairing.unpaired).toEqual(['call-3'])
     const allCaseIds = read.events.flatMap((event) => (event.caseId ? [event.caseId] : []))
     const unfinished = [...new Set(allCaseIds)].filter(
       (caseId) => !(checkpoint?.pairedCaseIds ?? []).includes(caseId),
     )
-    expect(unfinished).toEqual(['case-2'])
+    expect(unfinished).toEqual(['case-1', 'case-2'])
   })
 })
 
@@ -543,5 +549,260 @@ describe('检查点读取校验', () => {
       status: 'ok',
       checkpoint: valid(),
     })
+  })
+})
+
+describe('配对不等于业务成功', () => {
+  const mixed: ToolCallEvent[] = [
+    started('call-1', 'changes.diff', 'case-1'),
+    finished('call-1', 'changes.diff', 'case-1'),
+    started('call-2', 'changes.diff', 'case-2'),
+    {
+      ...finished('call-2', 'changes.diff', 'case-2'),
+      status: 'error',
+      errorCode: 'INVALID_PARAMS',
+    },
+    started('call-3', 'browser.click', 'case-3'),
+    {
+      ...finished('call-3', 'browser.click', 'case-3'),
+      status: 'error',
+      errorCode: 'CANCELLED',
+    },
+  ]
+
+  it('失败与取消的调用仍算配对，但用例不算配对完成', () => {
+    const { checkpoint, outOfScopeCallIds } = checkpointFromEvents({
+      runId: RUN_ID,
+      sessionId: SESSION_ID,
+      phase: 'explore',
+      at: FIXED_NOW,
+      events: mixed,
+      writeTools: WRITE_TOOLS,
+    })
+
+    expect(outOfScopeCallIds).toEqual([])
+    expect(checkpoint.pairedCallIds).toEqual(['call-1', 'call-2', 'call-3'])
+    expect(checkpoint.pairedCaseIds).toEqual(['case-1'])
+    expect(checkpoint.failedCallIds).toEqual(['call-2', 'call-3'])
+    expect(checkpoint.cancelledCallIds).toEqual(['call-3'])
+    expect(checkpoint.pendingCallIds).toEqual([])
+  })
+
+  it('一个用例里只要有一次失败就不算配对完成', () => {
+    const events: ToolCallEvent[] = [
+      started('call-1', 'browser.navigate', 'case-1'),
+      finished('call-1', 'browser.navigate', 'case-1'),
+      started('call-2', 'browser.assert', 'case-1'),
+      {
+        ...finished('call-2', 'browser.assert', 'case-1'),
+        status: 'error',
+        errorCode: 'HANDLER_FAILED',
+      },
+    ]
+
+    const { checkpoint } = checkpointFromEvents({
+      runId: RUN_ID,
+      sessionId: SESSION_ID,
+      phase: 'explore',
+      at: FIXED_NOW,
+      events,
+      writeTools: [],
+    })
+
+    expect(checkpoint.pairedCaseIds).toEqual([])
+  })
+
+  it('取消的写调用仍列为待查证写调用', () => {
+    const events: ToolCallEvent[] = [
+      started('call-1', 'cases.save-candidate', 'case-1'),
+      {
+        ...finished('call-1', 'cases.save-candidate', 'case-1'),
+        status: 'error',
+        errorCode: 'CANCELLED',
+      },
+    ]
+
+    const { checkpoint } = checkpointFromEvents({
+      runId: RUN_ID,
+      sessionId: SESSION_ID,
+      phase: 'explore',
+      at: FIXED_NOW,
+      events,
+      writeTools: WRITE_TOOLS,
+    })
+
+    expect(checkpoint.pendingWriteCallIds).toEqual(['call-1'])
+  })
+
+  it('runId 不符的事件被剔除并单独列出', () => {
+    const foreign = { ...started('call-9', 'changes.diff', 'case-9'), runId: 'run-other' }
+
+    const { checkpoint, outOfScopeCallIds } = checkpointFromEvents({
+      runId: RUN_ID,
+      sessionId: SESSION_ID,
+      phase: 'explore',
+      at: FIXED_NOW,
+      events: [...mixed, foreign],
+      writeTools: WRITE_TOOLS,
+    })
+
+    expect(outOfScopeCallIds).toEqual(['call-9'])
+    expect(checkpoint.pairedCallIds).toEqual(['call-1', 'call-2', 'call-3'])
+  })
+})
+
+describe('恢复回退到可信事件与明确业务意图', () => {
+  const events: ToolCallEvent[] = [
+    started('call-1', 'changes.diff', 'case-1'),
+    finished('call-1', 'changes.diff', 'case-1'),
+    started('call-2', 'browser.click', 'case-2'),
+    {
+      ...finished('call-2', 'browser.click', 'case-2'),
+      status: 'error',
+      errorCode: 'CANCELLED',
+    },
+    started('call-3', 'cases.save-candidate', 'case-3'),
+  ]
+
+  function resume(checkpoint: CheckpointReadResult, verifiedCaseIds: readonly string[]): ResumeState {
+    return resumeFromEvents({
+      runId: RUN_ID,
+      sessionId: SESSION_ID,
+      phase: 'explore',
+      at: FIXED_NOW,
+      events,
+      writeTools: WRITE_TOOLS,
+      checkpoint,
+      verifiedCaseIds,
+      intendedCaseIds: ['case-3'],
+    })
+  }
+
+  function storedCheckpoint(lastCallId: string): Checkpoint {
+    return createCheckpoint({
+      runId: RUN_ID,
+      sessionId: SESSION_ID,
+      caseId: 'case-3',
+      phase: 'explore',
+      at: FIXED_NOW,
+      lastCallId,
+      pairedCallIds: ['call-1', 'call-2'],
+      pairedCaseIds: ['case-1'],
+      pendingCallIds: ['call-3'],
+      failedCallIds: ['call-2'],
+      cancelledCallIds: ['call-2'],
+      pendingWriteCallIds: ['call-3'],
+    }).checkpoint
+  }
+
+  it('检查点缺失时按可信事件重算，取消用例不算完成', () => {
+    const state = resume({ status: 'missing' }, ['case-1'])
+
+    expect(state.hint).toBe('recomputed')
+    expect(state.hintIssues).toEqual([{ path: '$', message: 'checkpoint is missing' }])
+    expect(state.recomputed.pairedCaseIds).toEqual(['case-1'])
+    expect(state.recomputed.failedCallIds).toEqual(['call-2'])
+    expect(state.recomputed.cancelledCallIds).toEqual(['call-2'])
+    expect(state.recomputed.pendingCallIds).toEqual(['call-3'])
+    expect(state.recomputed.pendingWriteCallIds).toEqual(['call-3'])
+    expect(state.verifiedCaseIds).toEqual(['case-1'])
+    expect(state.unfinishedCaseIds).toEqual(['case-2', 'case-3'])
+  })
+
+  it('检查点损坏时不把任何用例当成完成', () => {
+    const state = resume(
+      { status: 'invalid', issues: [{ path: '$.version', message: 'expected one of: 2' }] },
+      [],
+    )
+
+    expect(state.hint).toBe('recomputed')
+    expect(state.hintIssues).toEqual([{ path: '$.version', message: 'expected one of: 2' }])
+    expect(state.recomputed.pairedCaseIds).toEqual(['case-1'])
+    expect(state.verifiedCaseIds).toEqual([])
+    expect(state.unfinishedCaseIds).toEqual(['case-1', 'case-2', 'case-3'])
+  })
+
+  it('过期检查点只作提示被拒绝，未知写仍待查证', () => {
+    const state = resume({ status: 'ok', checkpoint: storedCheckpoint('call-9') }, ['case-1'])
+
+    expect(state.hint).toBe('recomputed')
+    expect(state.hintIssues).toEqual([
+      {
+        path: '$.lastCallId',
+        message: 'checkpoint is stale relative to trusted events',
+      },
+    ])
+    expect(state.recomputed.pendingWriteCallIds).toEqual(['call-3'])
+  })
+
+  it('超出作用域的检查点回退到可信事件', () => {
+    const state = resume(
+      {
+        status: 'out-of-scope',
+        checkpoint: storedCheckpoint('call-3'),
+        issues: [{ path: '$.runId', message: 'checkpoint belongs to "run-other"' }],
+      },
+      ['case-1'],
+    )
+
+    expect(state.hint).toBe('recomputed')
+    expect(state.hintIssues).toEqual([
+      { path: '$.runId', message: 'checkpoint belongs to "run-other"' },
+    ])
+  })
+
+  it('一致的检查点只作定位提示，状态仍由事件重算', () => {
+    const state = resume({ status: 'ok', checkpoint: storedCheckpoint('call-3') }, ['case-1'])
+
+    expect(state.hint).toBe('checkpoint')
+    expect(state.hintIssues).toEqual([])
+    expect(state.recomputed.lastCallId).toBe('call-3')
+  })
+})
+
+describe('检查点读取的其余拒绝路径', () => {
+  it('合法 JSON 但不是对象时返回 invalid', async () => {
+    await writeFile(checkpointFile, '[]', 'utf8')
+
+    expect(readCheckpoint(checkpointFile, { runId: RUN_ID })).toEqual({
+      status: 'invalid',
+      issues: [{ path: '$', message: 'expected object' }],
+    })
+  })
+
+  it('检查点时间早于最后可信事件时按过期回退', () => {
+    const checkpoint = createCheckpoint({
+      runId: RUN_ID,
+      sessionId: SESSION_ID,
+      phase: 'explore',
+      at: FIXED_NOW - 1000,
+      lastCallId: 'call-1',
+      pairedCallIds: ['call-1'],
+      pairedCaseIds: ['case-1'],
+      pendingCallIds: [],
+      failedCallIds: [],
+      cancelledCallIds: [],
+      pendingWriteCallIds: [],
+    }).checkpoint
+
+    const state = resumeFromEvents({
+      runId: RUN_ID,
+      sessionId: SESSION_ID,
+      phase: 'explore',
+      at: FIXED_NOW,
+      events: [
+        started('call-1', 'changes.diff', 'case-1'),
+        finished('call-1', 'changes.diff', 'case-1'),
+      ],
+      writeTools: [],
+      checkpoint: { status: 'ok', checkpoint },
+      verifiedCaseIds: ['case-1'],
+    })
+
+    expect(state.hint).toBe('recomputed')
+    expect(state.hintIssues).toEqual([
+      { path: '$.at', message: 'checkpoint is older than the last trusted event' },
+    ])
+    expect(state.unfinishedCaseIds).toEqual([])
   })
 })

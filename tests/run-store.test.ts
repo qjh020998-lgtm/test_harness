@@ -589,3 +589,27 @@ describe('坏尾、坏行与事件作用域', () => {
     expect(await readFile(paths.events, 'utf8')).toBe('')
   })
 })
+
+describe('manifest 读取的其余拒绝路径', () => {
+  it('manifest 是合法 JSON 但不是对象时返回 invalid', async () => {
+    const paths = openRun()
+    await writeFile(paths.manifest, '[]', 'utf8')
+
+    expect(store.readManifest(RUN_ID)).toEqual({
+      status: 'invalid',
+      issues: [{ path: '$', message: 'expected object' }],
+    })
+    expect(store.openRun(manifest()).status).toBe('invalid-manifest')
+  })
+
+  it('候选 manifest 字段不合法时拒绝且不建目录', async () => {
+    const result = store.openRun(manifest({ knowledgeVersion: '' }))
+
+    expect(result.status).toBe('invalid-manifest')
+    expect(result.status === 'invalid-manifest' ? result.source : '').toBe('candidate')
+    expect(result.status === 'invalid-manifest' ? result.issues : []).toEqual([
+      { path: '$.knowledgeVersion', message: 'must not be empty' },
+    ])
+    expect(await readdir(workspace)).toEqual([])
+  })
+})

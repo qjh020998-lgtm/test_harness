@@ -359,10 +359,6 @@ export function createRunStore(options: RunStoreOptions): RunStore {
       if (recorded.status === 'invalid') {
         return { status: 'manifest-invalid', issues: recorded.issues }
       }
-      if (recorded.status === 'invalid-run-id') {
-        return { status: 'invalid-run-id', runId: recorded.runId, issue: recorded.issue }
-      }
-
       const paths = runPaths(runsRoot, String(runId))
       const main = readIfExists(paths.events) ?? ''
       // 主日志末尾没有换行说明上次追加中断：不改写它，新的查证事件另存。
