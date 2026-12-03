@@ -1,11 +1,11 @@
 # Stage 2 · 实现计划
 
-按[需求](requirement.md)和 [TDD 流程](../README.md#tdd-与完成前验证)先红后绿。下列测试是开工后创建的目标入口，当前无运行结果。
+Stage 1 复验通过后，依[需求](requirement.md)与 [TDD 流程](../README.md#tdd-与完成前验证)推进。目标测试在开工时先建并见红。
 
 | 顺序 | 输入 | 期望输出 | 测试文件 |
 |---|---|---|---|
-| 1 · 会话入口 `src/sessions/port.ts` | 人工提供的单用例、已有 registry/executor、假模型执行入口、阶段和能力、两项硬上限、AbortSignal | 只读业务观察结果与工具事件；禁止项不触发 handler；合法调用和 `INVALID_PARAMS` 回给模型；超限后不再派发；取消和失败保留未完成项 | `tests/pi-session.test.ts` |
-| 2 · 收尾记录 | Stage 1 run 目录、会话终态与计数、可选用量及费用 | `sessions/<sessionId>.json` 可读回，与同一 sessionId 的工具事件交叉复核；无凭据值 | `tests/pi-session.test.ts` |
-| 3 · SDK 绑定 `src/adapters/pi/client.ts` | owner 指定的模型 id 与凭据变量名，SDK custom tools 与同一会话入口 | SDK 自带工具未启用，项目工具接线、取消和预算限制均通过会话入口；SDK 与 lock 同次引入 | `tests/pi-session.test.ts`（绑定接线用假传输）；真实调用见[验收记录](validation.md#实测与评审) |
+| 1 · SDK 接线 | 真实 SDK、Phase 1 registry/executor、隔离资源、授权名单和确定性提供商 | 模型只见授权工具并收到真实业务结果；原生拒绝和领域校验分别有证据，callId 可关联 | `tests/pi-session.test.ts` |
+| 2 · 预算和取消 | 两项预算、同回合的批量工具、AbortSignal | 硬上限按实际调用验证，取消贯穿 SDK 和 executor，输出未完成项 | `tests/pi-session.test.ts` |
+| 3 · 两套记录 | 原生 SessionManager、run 目录、终态、可得用量和费用 | transcript 可重开；`sessions/<sessionId>.json` 能与 Pi、项目日志和证据复核，凭据值未写盘 | `tests/pi-session.test.ts` |
 
-`src/sessions/**` 加入覆盖率 include，四项阈值及现有范围保留。Pi 适配器验证接线，阶段权限与会话结束判定留在受覆盖的会话入口。交接以 Stage 3 实际需要的调用签名、预算终态和记录路径为准。
+入口与薄适配器按实际调用签名分工。新增业务目录纳入覆盖率范围，阈值保持。SDK 与锁文件同次引入。

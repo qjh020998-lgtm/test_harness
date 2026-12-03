@@ -1,8 +1,8 @@
 # Stage 1 · 实现计划
 
-范围见[需求](requirement.md)，通过条件见[验收](validation.md)。按 [Phase 2 TDD 流程](../README.md#tdd-与完成前验证)逐项推进：每条先写测试并看到预期红灯，再写最小实现转绿。
+范围见[需求](requirement.md)，通过条件见[验收](validation.md)。原生审计后的当前工作见[返修步骤](#返修步骤)。按 [Phase 2 TDD 流程](../README.md#tdd-与完成前验证)逐项推进：每条先写测试并看到预期红灯，再写最小实现转绿。
 
-## 步骤与判据
+## 历史实施步骤与判据
 
 | 顺序 | 工作 | 输入 | 期望输出 | 测试文件 | 红 → 绿判据 |
 |---|---|---|---|---|---|
@@ -39,3 +39,11 @@
 此 stage 的独立产出是可读回的 manifest、事件与检查点。复核联调在测试中组装外部 `emit`，Stage 2 沿用这条接线。
 
 验收后在[交接产出](validation.md#交接产出)记录 run 目录布局、manifest 字段、事件与检查点读取入口及遗留问题，供 [Stage 2](../stage2-20261202/requirement.md) 接入。
+
+## 返修步骤
+
+| 输入 | 期望输出 | 测试文件 |
+|---|---|---|
+| 已有 run 和相同或漂移的输入，以及受支持或越界的 ID | 相同输入可读回原记录，漂移或越界拒绝，无覆盖 | `tests/run-identity.test.ts`、`tests/run-store.test.ts` |
+| 完好前缀、外部作用域事件、截断末行和后续恢复证据 | 可信前缀与损坏标志可核对，原坏尾保留，后续证据独立可读 | `tests/run-store.test.ts`、`tests/checkpoint.test.ts` |
+| 缺失、过期或形状无效的 checkpoint，可信事件里包含取消 | 安全回退，未知写仍待查证，配对不提升为成功 | `tests/checkpoint.test.ts` |

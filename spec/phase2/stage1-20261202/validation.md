@@ -2,7 +2,11 @@
 
 按[需求](requirement.md)与[实现计划](plan.md)，用内存工具和真实 run 目录验证标识、manifest、事件落盘与检查点。
 
-## 验收清单
+## 原生审计复核
+
+**2026-12-03 结论：验收不通过，返修后由 owner 复验。** 探针复现同 run 重开覆盖输入、读取接受空检查点、坏尾隐藏新追加事件。检查点还会将配对的失败或取消用例列入 `completedCaseIds`。历史测试结果保留。Stage 2 和 Stage 3 只能规划。[返修步骤](plan.md#返修步骤) · [原始探针观察](../pi-native-evidence.md#真实-sdk-探针)
+
+## 历史验收清单
 
 - [x] `runId` / `sessionId` / `caseId` 由同一入口生成，注入时钟与随机源后可复现。
 - [x] 一次 run 从建 run 到执行到落盘可追溯：`events.jsonl` 每行都带 runId、sessionId、caseId（有则）与 `callId`。
@@ -170,7 +174,7 @@ Lines        : 97.11% ( 944/972 )
 
 ## 交接产出
 
-已实现（待 owner 验收）：run 目录布局、manifest 字段与校验入口、事件与检查点读取入口、复核命令如下。
+历史已实现接口（本次验收不通过）：run 目录布局、manifest 字段与校验入口、事件与检查点读取入口、复核命令如下。
 
 ### run 目录布局
 

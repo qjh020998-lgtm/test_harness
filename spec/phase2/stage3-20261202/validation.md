@@ -20,7 +20,7 @@ npm run typecheck && npm run test:coverage
 
 ## 真实模型验收
 
-owner 提供模型 id、凭据变量名并确认单独运行命令。运行同一邀请场景，记录实际命令、runId、模型 id、用时、回合与工具调用数、可得费用、断言／证据路径和 `invitePosts()` 实测值。未运行真实模型时整期验收仍待完成。
+实现后由人工运行 `npm run demo:model`，模型为 `deepseek-flash`，凭据环境变量名待 owner。凭据值不写入文档、测试或运行产物。运行同一邀请场景，记录实际命令、runId、模型 id、用时、回合与工具调用数、可得费用、断言／证据路径和 `invitePosts()` 实测值。未运行真实模型时整期验收仍待完成。
 
 ## 交接产出
 
