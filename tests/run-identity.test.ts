@@ -3,12 +3,14 @@ import { describe, expect, it } from 'vitest'
 import {
   RUN_MANIFEST_VERSION,
   compareManifest,
+  compareManifestInputs,
   configDigest,
   createRunManifest,
   manifestIssues,
   newCaseId,
   newRunId,
   newSessionId,
+  runIdIssue,
   type InputVersion,
   type RunManifest,
   type RunManifestInput,
@@ -226,5 +228,57 @@ describe('输入版本核对', () => {
       'knowledgeVersion',
       'configDigest',
     ])
+  })
+})
+
+describe('runId 与目录范围校验', () => {
+  it('接受生成器产出的 id 与普通目录名', () => {
+    expect(runIdIssue(newRunId(fixedSource))).toBeUndefined()
+    expect(runIdIssue('run-20261202T101530Z-a1b2c3')).toBeUndefined()
+    expect(runIdIssue('case-1')).toBeUndefined()
+  })
+
+  it('拒绝越界与非法 id 并给出明确原因', () => {
+    expect(runIdIssue('../x')?.code).toBe('path-separator')
+    expect(runIdIssue('a/b')?.code).toBe('path-separator')
+    expect(runIdIssue('a\\b')?.code).toBe('path-separator')
+    expect(runIdIssue('../../etc')?.code).toBe('path-separator')
+    expect(runIdIssue('')?.code).toBe('empty')
+    expect(runIdIssue('   ')?.code).toBe('empty')
+    expect(runIdIssue('..')?.code).toBe('relative-path')
+    expect(runIdIssue('.')?.code).toBe('relative-path')
+    expect(runIdIssue(undefined)?.code).toBe('not-a-string')
+    expect(runIdIssue(42)?.code).toBe('not-a-string')
+    expect(runIdIssue('run 1')?.code).toBe('not-a-name')
+    expect(runIdIssue('run:1')?.code).toBe('not-a-name')
+    expect(runIdIssue('.hidden')?.code).toBe('not-a-name')
+  })
+})
+
+describe('manifest 与 manifest 的核对', () => {
+  it('同一输入无差异，漂移只列变化字段', () => {
+    const recorded = manifest()
+
+    expect(compareManifestInputs(recorded, manifest())).toEqual([])
+    expect(
+      compareManifestInputs(
+        recorded,
+        createRunManifest(manifestInput({ knowledgeVersion: '2.0.0' })).manifest,
+      ),
+    ).toEqual([{ field: 'knowledgeVersion', recorded: '1.0.0', current: '2.0.0' }])
+    expect(
+      compareManifestInputs(
+        recorded,
+        createRunManifest(manifestInput({ config: { model: 'other-model' } })).manifest,
+      ).map((entry) => entry.field),
+    ).toEqual(['configDigest'])
+    expect(
+      compareManifestInputs(
+        recorded,
+        createRunManifest(
+          manifestInput({ pr: { ...PR, headSha: '9'.repeat(40) } }),
+        ).manifest,
+      ),
+    ).toEqual([{ field: 'headSha', recorded: PR.headSha, current: '9'.repeat(40) }])
   })
 })
