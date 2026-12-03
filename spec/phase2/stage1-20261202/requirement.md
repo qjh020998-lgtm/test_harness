@@ -10,7 +10,7 @@
 - `RunContext` 已含 `runId`、`sessionId`、`caseId?`、`phase`、`capabilities`（`src/domain/context.ts`）。
 - 统一执行入口已校验参数、阶段、能力与取消，并按 `callId` 发出 `tool.call.started` / `tool.call.finished`（`src/tools/executor.ts`）。
 - 产物已按 run/session/case 分层：证据在 `<runDir>/evidence/<runId>/<sessionId>/<caseId>/`，候选脚本与结果在 `<runDir>/candidates|results/`。
-- 事件仅存内存（`src/harness/event-log.ts`），`runs/` 已在 `.gitignore` 中，但还没有任何代码写入 run 目录。
+- 事件仅存内存（`src/harness/event-log.ts`），`runs/` 已在 `.gitignore` 中。Phase 1 已能写浏览器证据及用例产物，尚无统一 run 存储。
 
 遗留缺口（本 Stage 承接）：没有 run manifest、没有检查点、`runId` 由调用方硬编码、事件不落盘、run 目录没有统一的打开与读取入口。
 
@@ -21,7 +21,7 @@
 - 生成 `runId` / `sessionId` / `caseId`，标识可读、可注入时钟与随机源以便测试复现，并固定到 `RunContext`。
 - 建立 run 目录与 manifest：记录 PR 标识、base/head SHA 与 mergeBase、知识版本、配置摘要、工具与阶段清单、开始时间。
 - 把工具调用事件追加到 `runs/<runId>/events.jsonl`，保留现有字段与 `callId` 配对语义，可读回并复用 `pairCallEvents`。
-- 每次工具调用结束后写检查点（最后 `callId`、已完成用例、未确认的写调用、时间），并提供从事件重算检查点的纯函数。
+- 由调用方在每次工具调用事件后写检查点（最后 `callId`、调用配对完成的用例、未确认写调用、时间），提供从事件重算检查点的纯函数。工具调用配对无法判定业务用例通过。
 - 提供输入版本核对：manifest 与本次输入的 SHA／知识版本／配置摘要不一致时返回明确结果，由调用方决定开新 run。
 
 不做什么：
@@ -39,6 +39,8 @@
 - 配置摘要只对显式字段排序后取 SHA-256，不含凭据与绝对路径。
 
 ## 验收演示
+
+最小输入是固定的 PR 提交、知识版本、显式配置与带 run/session/case 标识的工具调用。演示供 owner 复核持久记录，交付给 Stage 2 接会话审计、Stage 3 核对中断前的输入与调用。
 
 在 `tests/run-store.test.ts` 与 `tests/checkpoint.test.ts` 中走一次完整 run：打开 run → 两次工具调用（含一次失败）→ 中断（不再写结束事件）→ 从磁盘读回 manifest、事件与最后检查点，报告 `lastCallId`、未配对 `callId` 与未完成用例。
 

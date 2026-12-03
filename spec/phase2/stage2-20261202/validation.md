@@ -1,28 +1,23 @@
 # Stage 2 · 验收与交接
 
-按[需求](requirement.md)与[实现计划](plan.md)，用假模型端口验证工具可见性、同一执行入口、预算与取消；真实模型复跑作为人工步骤。
+状态为 `planning`，依赖 Stage 1 owner 验收。预定单阶段演示命令在所列测试创建后可运行。
+
+```sh
+npm test -- tests/pi-session.test.ts
+npm run typecheck && npm run test:coverage
+```
 
 ## 验收清单
 
-- [ ] Pi 会话只看到当前阶段允许的工具：`plan` 无 `browser.*` 与候选保存，`explore` / `diagnose` 按能力授予，未知阶段直接报错。
-- [ ] 模型发起的每次工具调用都经同一个 `ToolExecutor`，事件 `callId` 配对，参数与阶段错误原样回灌。
-- [ ] 预算耗尽返回 `budget-exhausted`，不再调用 executor，并列出未执行项。
-- [ ] 外部取消返回 `cancelled`，在途工具调用以 `CANCELLED` 结束，未执行项完整。
-- [ ] 会话记录写入 run 目录：模型 id、回合数、工具调用次数、可得的用量／费用；凭据值不入盘。
-- [ ] `npm run typecheck` 与 `npm run test:coverage` 通过，覆盖率门槛未下移。
+- [ ] 给定人工指定的邀请用例与观察目标，替身在允许的阶段发起一次合法只读观察，执行结果回给模型，并能按 run/session/case 查到持久事件与会话结果。
+- [ ] 在 `plan` 或未授予 `browser` 能力时看不到浏览器工具，禁止调用不能触达 handler。非法参数返回 `INVALID_PARAMS`。
+- [ ] 分别触及回合及工具调用上限，后续工作未派发；取消传递到在途调用并返回 `cancelled`，未完成项可读回。
+- [ ] Pi SDK 接线检查确认只开放明确授权的项目工具，执行路径复用 executor。记录模型 id、计数及可得费用，检查凭据值未落盘。
 
 ## 实测与评审
 
-待实现后记录运行命令、注入的模型端口与时钟、各项实测结果、首次红灯与转绿原始输出、`All files` 行与 Coverage summary 四项、遗留问题。
-
-真实模型复跑（若 owner 要求）单独记录：模型 id、输入、回合与工具调用数、实际费用、结论。该步骤不是自动测试，不写 `skip` 占位。
-
-## 人工评审记录
-
-| 评审人 | 日期 | 结论 | 意见 |
-|---|---|---|---|
-|  |  |  |  |
+待实现后贴首红、转绿、三条门槛命令摘要及覆盖率，记录实际 SDK 绑定复核结果。真实模型输入由 owner 提供，Phase 2 最终真实模型验收在 [Stage 3](../stage3-20261202/validation.md)。
 
 ## 交接产出
 
-验收后填写：会话上下文与可见工具规则、`ModelTurnPort` 契约与会话结果格式、预算计量单位、会话记录位置与读取方式、真实绑定方式（D1 结论）、遗留问题，供 [Stage 3](../stage3-20261202/requirement.md) 接入中断恢复。
+向 Stage 3 交付一个角色／用例会话的调用方式、终态及未完成项、预算计数规则和 `sessions/<sessionId>.json` 的复核方法。当前为预期交接。

@@ -36,4 +36,6 @@
 
 ## 收尾
 
+此 stage 的独立产出是可读回的 manifest、事件与检查点。复核联调在测试中组装外部 `emit`，Stage 2 沿用这条接线。
+
 验收后在[交接产出](validation.md#交接产出)记录 run 目录布局、manifest 字段、事件与检查点读取入口及遗留问题，供 [Stage 2](../stage2-20261202/requirement.md) 接入。

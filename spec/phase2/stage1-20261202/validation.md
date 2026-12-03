@@ -187,7 +187,7 @@ runs/<runId>/
   results/           # 回放结果（Phase 1 已有）
 ```
 
-`openRun` 重开已有 run 时只补建缺失的事件文件，不清空已写事件。
+`openRun` 重开已有 run 时会重写 manifest，保留已写事件并补建缺失的事件文件。
 
 ### manifest 字段与校验入口
 
@@ -199,7 +199,7 @@ runs/<runId>/
 - `compareManifest(manifest, { pr, knowledgeVersion, config })` → `ManifestDifference[]`（`field` / `recorded` / `current`，固定顺序 `baseSha`→`headSha`→`mergeBase`→`knowledgeVersion`→`configDigest`）；空数组表示可复用同一 run。
 - 标识：`newRunId` / `newSessionId` / `newCaseId`，可传入 `{ now, random }` 复现同一 id；运行时临时用例用 `case-*` 前缀。
 
-`src/harness/run-store.ts` 的 `readManifest(runId)` 返回 `{ status: 'ok', manifest }` / `{ status: 'missing' }` / `{ status: 'invalid', issues }`，不抛错。
+`src/harness/run-store.ts` 的 `readManifest(runId)` 对正常、缺失或解析／校验失败分别返回 `{ status: 'ok', manifest }` / `{ status: 'missing' }` / `{ status: 'invalid', issues }`；其他文件系统错误仍会抛出。
 
 ### 事件与检查点读取入口
 
@@ -229,6 +229,7 @@ npm run typecheck && npm run test:coverage
 
 ### 遗留问题（交给 Stage 2 / Stage 3）
 
-- 会话记录字段（模型 id、回合数与用量）与 `appendSessionRecord` 尚未实现，`SessionRecord` 类型已在 `src/domain/run.ts` 预留；`sessions/` 目录已由 `openRun` 建立。
+- `SessionRecord` 类型已在 `src/domain/run.ts` 预留，尚无调用者；`sessions/` 目录已由 `openRun` 建立。Stage 2 计划写每会话一份结果。
+- `completedCaseIds` 代表事件配对情况，不能作为用例结论。当前检查点直接覆盖写，损坏时可能丢失上一条；重开 run 会重写 manifest。Stage 3 恢复先读原 manifest、日志和检查点，遇到不确定的写只读查证或报告未完成。
 - `run-store` 没有写 `checkpoint.json` 的封装方法（写入在 `checkpoint.ts`），Stage 3 若需要一次读取「manifest + events + checkpoint」，建议在恢复侧组合，不扩展 run store。
 - 真实 PR 的 SHA 解析、知识版本获取尚未接入，本 Stage 只接收调用方传入的显式值。

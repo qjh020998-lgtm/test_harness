@@ -13,4 +13,4 @@ TestAgent 面向独立开发者和小团队。它把代码差异、项目结构�
 | Pi 接入、会话管理与中断恢复的开发顺序与交接 | [第二期任务](phase2/README.md) |
 | phase 和 stage 在哪里声明、何时建目录、如何引用 | [SDD 目录约定](techstack.md#sdd-目录约定) |
 
-**状态**：阶段一已验收合入 main；阶段二规格已评审，stage1 开发中。
+**状态**：阶段一已验收合入 main；阶段二 Stage 1 已实现、待 owner 验收，Stage 2 与 Stage 3 仍在规划。[MVP 评审与调用盘点](phase2/mvp-review.md)记录各 Stage 的演示与证据。
